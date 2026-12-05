@@ -76,15 +76,17 @@ ShowInstDetails nevershow   ; Hide the technical log by default
 !macroend
 
 Section "Install"
-    ; 1. Kill the app if it's currently running
-    ExecWait "taskkill /F /IM ${APPEXE} /T"
-
-    ; 2. Stop any previous copy of the guardian service and wait until it
+    ; 1. Stop any previous copy of the guardian service and wait until it
     ;    has actually exited, so its binary can be overwritten. The service
     ;    registration is kept (not deleted) on upgrade: `sc delete` on a
     ;    service that's still stopping only marks it for deletion, and the
     ;    `sc create` below would then fail with error 1072.
+    ;    This goes first because the service relaunches the app within ~2s of
+    ;    it closing, which would lock rhc_desktop.exe before it's replaced.
     !insertmacro StopGuardianAndWait
+
+    ; 2. Kill the app if it's currently running
+    ExecWait "taskkill /F /IM ${APPEXE} /T"
 
     ; 3. Set output path and copy files
     SetOutPath $INSTDIR
@@ -133,15 +135,16 @@ Section "Install"
 SectionEnd
 
 Section "Uninstall"
-    ; 1. Kill the app before uninstalling
-    ExecWait "taskkill /F /IM ${APPEXE} /T"
-
-    ; 2. Stop and remove the guardian service. This runs from the generated
-    ;    uninstall.exe, which inherits RequestExecutionLevel admin above, so
-    ;    it's already elevated - a real admin-initiated removal, not a
-    ;    workaround. Wait for it to exit so its exe can be deleted.
+    ; 1. Stop and remove the guardian service first, so it can't relaunch the
+    ;    app once it's killed. This runs from the generated uninstall.exe,
+    ;    which inherits RequestExecutionLevel admin above, so it's already
+    ;    elevated - a real admin-initiated removal, not a workaround. Wait for
+    ;    it to exit so its exe can be deleted.
     !insertmacro StopGuardianAndWait
     ExecWait 'sc.exe delete ${SVCNAME}'
+
+    ; 2. Kill the app before uninstalling
+    ExecWait "taskkill /F /IM ${APPEXE} /T"
 
     ; 2b. Remove the GUI relaunch scheduled task (logon/unlock/wake). The app
     ;     normally removes this itself from the in-app System Override exit;
