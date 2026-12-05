@@ -8,6 +8,7 @@
 #include "../../rhc-common/include/StringUtils.h"
 
 bool g_DebugMode = false;
+bool g_PreviewMode = false;
 bool g_SystemIsSleeping = false;
 
 namespace RHC {

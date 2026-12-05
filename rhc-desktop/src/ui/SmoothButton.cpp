@@ -9,7 +9,6 @@ namespace RHC {
     namespace UI {
         std::map<HWND, AnimState> SmoothButton::states;
         const UINT_PTR ANIM_TIMER_ID = 1001;
-        const float BUTTON_RADIUS = 6.0f;
 
         void SmoothButton::Attach(HWND hWnd, Theme customTheme) {
             AnimState state = {0};
@@ -66,6 +65,8 @@ namespace RHC {
                     SetTimer(hWnd, ANIM_TIMER_ID, 16, NULL);
                     break;
                 }
+                case WM_ENABLE:
+                case WM_SETTEXT:
                 case WM_SETFOCUS:
                 case WM_KILLFOCUS:
                 case WM_UPDATEUISTATE: {
@@ -115,7 +116,7 @@ namespace RHC {
 
                             Gdiplus::REAL w = static_cast<Gdiplus::REAL>(rc.right - rc.left) - 1.0f;
                             Gdiplus::REAL h = static_cast<Gdiplus::REAL>(rc.bottom - rc.top) - 1.0f;
-                            Gdiplus::REAL d = Dpi::ScaleF(BUTTON_RADIUS) * 2.0f;
+                            Gdiplus::REAL d = Dpi::ScaleF(state.theme.radius) * 2.0f;
                             if (d > w) d = w;
                             if (d > h) d = h;
 
@@ -146,7 +147,9 @@ namespace RHC {
                         if (!hFont) hFont = hDefaultFont;
                         HGDIOBJ hOldFont = SelectObject(hdc, hFont);
                         
-                        SetTextColor(hdc, state.isHovered ? state.theme.textHover : state.theme.textNormal);
+                        // Disabled (e.g. System Override while a delay runs) shows as dimmed text
+                        bool enabled = IsWindowEnabled(hWnd) != FALSE;
+                        SetTextColor(hdc, !enabled ? Palette::Faint : (state.isHovered ? state.theme.textHover : state.theme.textNormal));
                         SetBkMode(hdc, TRANSPARENT);
                         
                         RECT textRect = rc;

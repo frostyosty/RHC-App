@@ -4,7 +4,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 
 object ScannerUtils {
 
-    class PageScan(val text: String, val imageCount: Int, val urlBarText: String?)
+    /** [urlBarEditing]: the address bar has focus, so its text is being typed (or is the browser's inline completion of it), not the page's address. */
+    class PageScan(val text: String, val imageCount: Int, val urlBarText: String?, val urlBarEditing: Boolean = false)
 
     /**
      * One walk of the screen: all its text (lowercased), how many images it has and, with [findUrlBar],
@@ -12,22 +13,23 @@ object ScannerUtils {
      * fetched is a call into the app on screen, so the rules share this walk rather than doing their own.
      */
     fun scanPage(root: AccessibilityNodeInfo?, findUrlBar: Boolean): PageScan {
-        if (root == null) return PageScan("", 0, null)
+        if (root == null) return PageScan("", 0, null, false)
         val walk = PageWalk(findUrlBar)
         walk.visit(root)
-        return PageScan(walk.text.toString().lowercase(), walk.images, walk.urlBar)
+        return PageScan(walk.text.toString().lowercase(), walk.images, walk.urlBar, walk.urlBarEditing)
     }
 
     private class PageWalk(private var lookForUrlBar: Boolean) {
         val text = StringBuilder(2048)
         var images = 0
         var urlBar: String? = null
+        var urlBarEditing = false
 
         fun visit(node: AccessibilityNodeInfo) {
             node.text?.let { text.append(it).append(" ") }
             node.contentDescription?.let { text.append(it).append(" ") }
             if (isImage(node)) images++
-            if (lookForUrlBar) urlBarText(node)?.let { urlBar = it; lookForUrlBar = false }
+            if (lookForUrlBar) urlBarText(node)?.let { urlBar = it; urlBarEditing = node.isFocused; lookForUrlBar = false }
             for (i in 0 until node.childCount) {
                 val child = node.getChild(i) ?: continue
                 visit(child)

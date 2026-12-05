@@ -6,6 +6,7 @@
 #include "SmoothButton.h"
 #include "DoubleBuffer.h"
 #include "Dpi.h"
+#include "Palette.h"
 #include <dwmapi.h>
 
 namespace RHC {
@@ -21,11 +22,12 @@ namespace RHC {
                 case WM_CREATE: {
                     // 1. Instantiate the action confirm child button
                     g_hModalBtnOk = CreateWindowExW(0, L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE, 0, 0, 100, 35, hwnd, (HMENU)1, NULL, NULL);
-                    SmoothButton::Attach(g_hModalBtnOk);
+                    SmoothButton::Attach(g_hModalBtnOk, Theme::Primary());
                     
                     // 2. Build the flex layouts tree for the modal window bounds
                     g_modalLayout = new UINode(); // no hwnd: Arrange would move the popup itself to the screen corner
-                    CSSEngine::ParseInline("background: linear-gradient(#202124, #171717); border-radius: 8px; border: 1px solid #5f6368; padding: 20px; flex-direction: column; justify-content: space-between; align-items: center;", g_modalLayout->style, g_modalLayout->layout);
+                    CSSEngine::ParseInline("background: " + Palette::Css(Palette::Card) + "; border-radius: 12px; border: 1px solid " + Palette::Css(Palette::FieldBorder) +
+                                           "; padding: 20px; flex-direction: column; justify-content: space-between; align-items: center;", g_modalLayout->style, g_modalLayout->layout);
 
                     UINode* headerNode = new UINode();
                     CSSEngine::ParseInline("height: 40px; flex-direction: row; justify-content: center; align-items: center;", headerNode->style, headerNode->layout);
@@ -58,7 +60,7 @@ namespace RHC {
 
                         // Fill outside the rounded backplane with the dashboard colour the modal
                         // sits over, instead of leaving square grey corners around it
-                        static HBRUSH hBrCorner = CreateSolidBrush(RGB(18, 18, 18));
+                        static HBRUSH hBrCorner = CreateSolidBrush(Palette::Bg);
                         FillRect(hdc, &rc, hBrCorner);
 
                         // Render rounded backplane and child panels recursively
@@ -76,7 +78,7 @@ namespace RHC {
                         // Draw Modal Message Body (supports multiple lines)
                         HFONT hFontBody = CreateFontW(Dpi::Scale(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
                         SelectObject(hdc, hFontBody);
-                        SetTextColor(hdc, RGB(200, 200, 202));
+                        SetTextColor(hdc, Palette::Muted);
                         
                         RECT bodyRect = g_modalLayout->children[1]->calculatedBounds;
                         DrawTextW(hdc, g_modalMessage.c_str(), -1, &bodyRect, DT_CENTER | DT_WORDBREAK);

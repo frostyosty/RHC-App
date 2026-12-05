@@ -1,5 +1,8 @@
 #include <windows.h>
 #include <commctrl.h>
+#include <shellapi.h>
+#include <gdiplus.h>
+#include <chrono>
 #include <thread>
 #include <vector>
 #include <map>
@@ -26,6 +29,7 @@
 #include "NightfallUI.h"
 #include "TaskSchedulerSetup.h"
 #include "ui/Dpi.h"
+#include "ui/Palette.h"
 
 // ==========================================
 // GLOBAL VARIABLE DEFINITIONS
@@ -69,10 +73,179 @@ std::vector<TaskItem> g_Tasks = {
 };
 std::map<std::string, std::vector<TaskItem>> g_CategorizedTasks;
 
+static void BuildTaskCategories() {
+    for (const auto& t : g_Tasks) {
+        if (t.category == "physical" || t.category == "health") g_CategorizedTasks["Physical"].push_back(t);
+        else if (t.category == "mental") g_CategorizedTasks["Mental"].push_back(t);
+        else if (t.category == "chores") g_CategorizedTasks["Chores"].push_back(t);
+        else g_CategorizedTasks["Work"].push_back(t);
+    }
+}
+
+static void RegisterWindowClasses(HINSTANCE hInstance) {
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = RHC::TrayUI::WindowProc; wc.hInstance = hInstance; wc.lpszClassName = L"RHC_Native_UI";
+    wc.hIcon = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_APPICON)); RegisterClassW(&wc);
+
+    WNDCLASSW dwc = {0};
+    dwc.lpfnWndProc = RHC::DashboardUI::DashboardProc; dwc.hInstance = hInstance; dwc.lpszClassName = L"RHC_Dashboard";
+    dwc.hbrBackground = CreateSolidBrush(RHC::UI::Palette::Bg); dwc.hIcon = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_APPICON)); RegisterClassW(&dwc);
+}
+
+static HWND CreateMainWindows(HINSTANCE hInstance) {
+    g_hMainWindow = CreateWindowExW(WS_EX_TOPMOST, L"RHC_Native_UI", L"RHC Red Wall", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, RHC::UI::Dpi::Scale(800), RHC::UI::Dpi::Scale(600), NULL, NULL, hInstance, NULL);
+    g_hDashboardWindow = CreateWindowExW(0, L"RHC_Dashboard", L"Momentum Core", (WS_OVERLAPPEDWINDOW ^ WS_THICKFRAME ^ WS_MAXIMIZEBOX) | WS_VSCROLL | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, RHC::UI::Dpi::Scale(800), RHC::UI::Dpi::Scale(900), NULL, NULL, hInstance, NULL);
+    RHC::Utils::ApplyDarkTitleBar(g_hMainWindow);
+    RHC::Utils::ApplyDarkTitleBar(g_hDashboardWindow);
+    return g_hDashboardWindow;
+}
+
+// --preview <folder>: draws the dashboard and the Red Wall with sample data into
+// PNGs in <folder>, then exits. It never installs, registers startup, touches the
+// hosts file or starts the Guardian, and its database is a throwaway one in
+// %TEMP%, so it is safe to run on a dev machine to see the UI.
+static bool SaveWindowPng(HWND hwnd, const std::wstring& path) {
+    RECT rc; GetWindowRect(hwnd, &rc);
+    int w = rc.right - rc.left, h = rc.bottom - rc.top;
+    HDC screen = GetDC(NULL);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, w, h);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    PrintWindow(hwnd, mem, 2 /* PW_RENDERFULLCONTENT */);
+    SelectObject(mem, old);
+
+    bool ok = false;
+    {
+        Gdiplus::Bitmap image(bmp, NULL);
+        UINT num = 0, size = 0;
+        Gdiplus::GetImageEncodersSize(&num, &size);
+        std::vector<BYTE> buf(size);
+        auto* encoders = reinterpret_cast<Gdiplus::ImageCodecInfo*>(buf.data());
+        Gdiplus::GetImageEncoders(num, size, encoders);
+        for (UINT i = 0; i < num; i++) {
+            if (wcscmp(encoders[i].MimeType, L"image/png") == 0) {
+                ok = image.Save(path.c_str(), &encoders[i].Clsid, NULL) == Gdiplus::Ok;
+                break;
+            }
+        }
+    }
+    DeleteObject(bmp); DeleteDC(mem); ReleaseDC(NULL, screen);
+    return ok;
+}
+
+static void PumpFor(int ms) {
+    DWORD until = GetTickCount() + ms;
+    MSG msg;
+    while ((int)(until - GetTickCount()) > 0) {
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+        Sleep(10);
+    }
+}
+
+static int RunPreview(HINSTANCE hInstance, std::wstring outDir) {
+    g_PreviewMode = true;
+    if (outDir.empty()) outDir = L".";
+    wchar_t full[MAX_PATH]; GetFullPathNameW(outDir.c_str(), MAX_PATH, full, NULL); outDir = full;
+    CreateDirectoryW(outDir.c_str(), NULL);
+
+    wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);
+    std::wstring work = std::wstring(tmp) + L"rhc_preview";
+    CreateDirectoryW(work.c_str(), NULL);
+    SetCurrentDirectoryW(work.c_str());
+    DeleteFileW(L"rhc_state.db");
+    {
+        RHC::DatabaseManager db("rhc_state.db");
+        long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        std::string t = std::to_string(now - 20 * 60000);
+        db.putString("BLOCKLIST_EXE", "steam.exe|Nov 20|3|None,discord.exe|Nov 22|1|18:00-19:00");
+        db.putString("BLOCKLIST_WEB", "youtube.com|Nov 18|12|None,reddit.com|Nov 18|4|None");
+        db.putString("PENDING_DELETIONS", "discord.exe|" + std::to_string(now + 50LL * 3600000LL));
+        db.putString("REDIRECTS", "youtube.com|https://freecodecamp.org");
+        db.putString("MOMENTUM_EARNED_TODAY", "youtube.com|18|" + t + ",steam.exe|14|" + t);
+        db.putString("MOMENTUM_SPENT_TODAY", "Go for a Run (30m)|30|" + t);
+        db.putInt("SLEEP_MOMENTUM_BONUS", 45);
+        db.putString("RECENT_TASKS", "🏃 Go for a Run (30m)|30,📚 Read a Book (30m)|30");
+        db.putInt("FIRST_LAUNCH", 1);
+    }
+
+    InitCommonControls();
+    RHC::UI::Renderer::Initialize();
+    BuildTaskCategories();
+    RegisterWindowClasses(hInstance);
+    CreateMainWindows(hInstance);
+
+    RHC::DashboardUI::UpdateDashboardText();
+    ShowWindow(g_hDashboardWindow, SW_SHOWNOACTIVATE);
+    PumpFor(600);
+    SaveWindowPng(g_hDashboardWindow, outDir + L"\\dashboard.png");
+    SendMessageW(g_hDashboardWindow, WM_VSCROLL, SB_BOTTOM, 0);
+    PumpFor(300);
+    SaveWindowPng(g_hDashboardWindow, outDir + L"\\dashboard_bottom.png");
+    ShowWindow(g_hDashboardWindow, SW_HIDE);
+
+    g_RedWallReason = L"Web Blocked: youtube.com";
+    ShowWindow(g_hMainWindow, SW_SHOWNOACTIVATE);
+    PumpFor(400);
+    SaveWindowPng(g_hMainWindow, outDir + L"\\redwall.png");
+    g_RedWallReason = L"Nightfall";
+    InvalidateRect(g_hMainWindow, NULL, TRUE);
+    PumpFor(300);
+    SaveWindowPng(g_hMainWindow, outDir + L"\\nightfall.png");
+    ShowWindow(g_hMainWindow, SW_HIDE);
+
+    RHC::NightfallUI::Initialize(hInstance);
+    HWND nightfall = RHC::NightfallUI::GetWindowHandle();
+    ShowWindow(nightfall, SW_SHOWNOACTIVATE);
+    PumpFor(400);
+    SaveWindowPng(nightfall, outDir + L"\\nightfall_settings.png");
+    ShowWindow(nightfall, SW_HIDE);
+
+    // System Override with nothing scheduled, a pause waiting, and an uninstall that's unlocked
+    RHC::SystemOverride::Initialize(hInstance);
+    HWND overrideWnd = RHC::SystemOverride::GetWindowHandle();
+    ShowWindow(overrideWnd, SW_SHOWNOACTIVATE);
+    PumpFor(400);
+    SaveWindowPng(overrideWnd, outDir + L"\\override.png");
+    {
+        long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        RHC::DatabaseManager db("rhc_state.db");
+        db.putString("OVERRIDE_UNLOCK_TIME", std::to_string(now + 3LL * 24 * 3600000LL)); db.putString("OVERRIDE_TYPE", "PAUSE");
+        RHC::SystemOverride::UpdateUI();
+        PumpFor(300);
+        SaveWindowPng(overrideWnd, outDir + L"\\override_waiting.png");
+        db.putString("OVERRIDE_UNLOCK_TIME", std::to_string(now - 60000LL)); db.putString("OVERRIDE_TYPE", "UNINSTALL");
+        RHC::SystemOverride::UpdateUI();
+        PumpFor(300);
+        SaveWindowPng(overrideWnd, outDir + L"\\override_ready.png");
+    }
+
+    DestroyWindow(overrideWnd);
+    DestroyWindow(nightfall);
+    DestroyWindow(g_hMainWindow);
+    DestroyWindow(g_hDashboardWindow);
+    RHC::UI::Renderer::Shutdown();
+    return 0;
+}
+
 // ==========================================
 // APPLICATION ENTRY POINT
 // ==========================================
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
+    {
+        int argc = 0;
+        LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (argv) {
+            for (int i = 1; i < argc; i++) {
+                if (wcscmp(argv[i], L"--preview") == 0) {
+                    std::wstring out = (i + 1 < argc) ? argv[i + 1] : L".";
+                    LocalFree(argv);
+                    return RunPreview(hInstance, out);
+                }
+            }
+            LocalFree(argv);
+        }
+    }
+
     // Self-install/uninstall check must run before anything else - in
     // particular before CloakEngine::RegisterStartup() below, which would
     // otherwise register whatever temporary path this exe was launched
@@ -101,24 +274,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     RHC::UI::Renderer::Initialize(); 
 
     // Build the Categorized Map for the dynamic UI
-    for (const auto& t : g_Tasks) {
-        if (t.category == "physical" || t.category == "health") g_CategorizedTasks["Physical"].push_back(t);
-        else if (t.category == "mental") g_CategorizedTasks["Mental"].push_back(t);
-        else if (t.category == "chores") g_CategorizedTasks["Chores"].push_back(t);
-        else g_CategorizedTasks["Work"].push_back(t); 
-    }
-    
-    WNDCLASSW wc = {0};
-    wc.lpfnWndProc = RHC::TrayUI::WindowProc; wc.hInstance = hInstance; wc.lpszClassName = L"RHC_Native_UI"; 
-    wc.hIcon = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_APPICON)); RegisterClassW(&wc);
-    
-    WNDCLASSW dwc = {0}; 
-    dwc.lpfnWndProc = RHC::DashboardUI::DashboardProc; dwc.hInstance = hInstance; dwc.lpszClassName = L"RHC_Dashboard"; 
-    dwc.hbrBackground = CreateSolidBrush(RGB(18, 18, 18)); dwc.hIcon = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_APPICON)); RegisterClassW(&dwc);
+    BuildTaskCategories();
+    RegisterWindowClasses(hInstance);
+    CreateMainWindows(hInstance);
 
-    g_hMainWindow = CreateWindowExW(WS_EX_TOPMOST, L"RHC_Native_UI", L"RHC Red Wall", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, RHC::UI::Dpi::Scale(800), RHC::UI::Dpi::Scale(600), NULL, NULL, hInstance, NULL);
-    g_hDashboardWindow = CreateWindowExW(0, L"RHC_Dashboard", L"Momentum Core", (WS_OVERLAPPEDWINDOW ^ WS_THICKFRAME ^ WS_MAXIMIZEBOX) | WS_VSCROLL, CW_USEDEFAULT, CW_USEDEFAULT, RHC::UI::Dpi::Scale(800), RHC::UI::Dpi::Scale(900), NULL, NULL, hInstance, NULL);
-    
     RHC::SystemOverride::Initialize(hInstance); RHC::NightfallUI::Initialize(hInstance);
 
     nid.cbSize = sizeof(NOTIFYICONDATAW); nid.hWnd = g_hMainWindow; nid.uID = 1001; 
@@ -130,11 +289,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         RHC::DatabaseManager db("rhc_state.db"); 
         if (db.getInt("FIRST_LAUNCH", 0) == 0) { 
             db.putInt("FIRST_LAUNCH", 1); 
-            RHC::DashboardUI::UpdateDashboardText(); 
-            // Apply dark caption title bar
-            RHC::Utils::ApplyDarkTitleBar(g_hMainWindow);
-            RHC::Utils::ApplyDarkTitleBar(g_hDashboardWindow);
-            
+            RHC::DashboardUI::UpdateDashboardText();
+
             // Aggressively steal foreground window focus on initial install
             ShowWindow(g_hDashboardWindow, SW_RESTORE); 
             SetWindowPos(g_hDashboardWindow, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);

@@ -292,25 +292,31 @@ class ShieldRuleEngine(private val prefs: SharedPreferences, private val appName
         // done when a rule below needs it, because every walk calls into the app on screen
         val page by lazy(LazyThreadSafetyMode.NONE) { ScannerUtils.scanPage(rootNode, findUrlBar = isBrowserApp) }
 
+        // While the address bar is being typed in, its text is the typing or the browser's guess at it
+        // (type "y" and it fills in youtube.com), not the page you're on: the page keeps its last address
+        var typedText: String? = null
         if (isBrowserApp && rootNode != null) {
             val currentUrl = page.urlBarText?.lowercase()
-                        if (currentUrl != null && currentUrl.isNotBlank() && currentUrl != lastKnownUrl) {
-                            lastKnownUrl = currentUrl
-                            GuardianService.addLog("🎯 Browser navigated to: " + currentUrl)
-                        }
+            if (page.urlBarEditing) {
+                typedText = currentUrl
+            } else if (currentUrl != null && currentUrl.isNotBlank() && currentUrl != lastKnownUrl) {
+                lastKnownUrl = currentUrl
+                GuardianService.addLog("🎯 Browser navigated to: " + currentUrl)
+            }
         }
         val urlBarText = lastKnownUrl
 
         val lowerAllText by lazy(LazyThreadSafetyMode.NONE) { page.text }
 
-        if (isBrowserApp && urlBarText != null) {
-            val cleanUrl = urlBarText.trim()
-            val hasExplicit = explicitUrlWords.any { cleanUrl.contains(it) } || 
-                              cleanUrl.split(nonAlphanumeric).contains("sex")
-            
-            if (hasExplicit) {
-                GuardianService.addLog("Explicit block: matched query '" + cleanUrl + "'")
-                return ShieldAction.Block("Explicit Input/Query: " + cleanUrl, true)
+        if (isBrowserApp) {
+            for (candidate in listOfNotNull(typedText, urlBarText)) {
+                val cleanUrl = candidate.trim()
+                val hasExplicit = explicitUrlWords.any { cleanUrl.contains(it) } ||
+                                  cleanUrl.split(nonAlphanumeric).contains("sex")
+                if (hasExplicit) {
+                    GuardianService.addLog("Explicit block: matched query '" + cleanUrl + "'")
+                    return ShieldAction.Block("Explicit Input/Query: " + cleanUrl, true)
+                }
             }
         }
 
@@ -447,7 +453,10 @@ class ShieldRuleEngine(private val prefs: SharedPreferences, private val appName
         val textInput = TextRulesInput(lowerPkg, urlBarText, page.imageCount, webListRaw, lowerAllText)
         if (textInput == lastAllowedText) return ShieldAction.Allow
 
-        if (safeDomains.any { lowerAllText.contains(it) }) { lastAllowedText = textInput; return ShieldAction.Allow }
+        // In a browser, safe goes by the site you're on: "github" in a link or a tab used to switch the
+        // guard off for every page. Other apps still go by their text
+        val safeBy = if (isBrowserApp && urlBarText != null) urlBarText else lowerAllText
+        if (safeDomains.any { safeBy.contains(it) }) { lastAllowedText = textInput; return ShieldAction.Allow }
 
         // --- PRE-PROCESSING: SAFE PHRASES ---
         var sanitizedText = lowerAllText
@@ -520,8 +529,12 @@ class ShieldRuleEngine(private val prefs: SharedPreferences, private val appName
                         }
                     } 
                     
-                    if (ctx == null && !isOnWhitelistedSite) {
-                        val variants = listOf(baseWord + ".com", "m." + baseWord + ".com", baseWord + ".org", "www." + baseWord + ".com", "youtu.be", baseWord + ".net", baseWord + ".tv")
+                    // Page text only stands in for the address when the URL bar couldn't be read: a
+                    // page you're on that merely links to the blocked site (a shop's YouTube link,
+                    // search results) isn't you on that site
+                    if (ctx == null && urlBarText == null) {
+                        val variants = listOf(baseWord + ".com", "m." + baseWord + ".com", baseWord + ".org", "www." + baseWord + ".com", baseWord + ".net", baseWord + ".tv") +
+                            (if (baseWord == "youtube") listOf("youtu.be") else emptyList())
                         if (variants.any { lowerAllText.contains(it) }) {
                             ctx = "Browser Match: " + baseWord
                         }

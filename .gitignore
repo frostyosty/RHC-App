@@ -30,3 +30,6 @@ tools/world_preview/out/
 tools/figures/packs/
 tools/figures/preview/out/
 tools/figures/out/
+
+# Desktop UI previews (rhc-desktop/preview/preview.bat)
+rhc-desktop/preview/out/

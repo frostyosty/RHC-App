@@ -11,10 +11,17 @@
 #include "include/LeaderboardEngine.h"
 #include "include/StringUtils.h"
 #include "ui/Dpi.h"
+#include "ui/Palette.h"
+#include "ui/FlatCombo.h"
+#include "ui/Renderer.h"
+#include "ui/DoubleBuffer.h"
 
 #include <windows.h>
 #include <algorithm>
+#include <map>
 #include <commctrl.h>
+#include <uxtheme.h>
+#include <gdiplus.h>
 #include <chrono>
 #include <iomanip>
 #include <sstream>
@@ -26,6 +33,12 @@
 #define ID_BTN_ADD_REDIRECT 3004
 #define ID_BTN_BYPASS_HELP 3005
 #define ID_BTN_REMOVE_BLOCK 3006
+#define ID_LIST_REDIRECTS 3007
+
+// What colour a static's text is, kept in its GWLP_USERDATA
+#define TAG_TEXT 0
+#define TAG_MUTED 1
+#define TAG_ACCENT 2
 
 namespace RHC {
     namespace SystemOverride { void Show(); }
@@ -45,6 +58,14 @@ namespace RHC {
         HWND g_hComboRedirectTarget = NULL;
         HWND g_hEditRedirectCustom = NULL;
         HWND g_hListRedirects = NULL;
+        HWND g_hLblRecent = NULL;
+
+        // The rounded field drawn around each text box and list, lit up while it has focus
+        static std::map<HWND, UINode*> g_fieldOf;
+        // What each row of the Active blocks list is a block on, for Remove
+        static std::vector<std::string> g_blockTargets;
+        // Height of a text box, combo or button row, at 100%
+        static const int FIELD_H = 34;
 
         // Custom Flex Engine layouts hierarchy root node
         UINode* g_dashboardLayout = nullptr;
@@ -98,14 +119,86 @@ namespace RHC {
             LayoutDashboard(hwnd);
         }
 
+        // The page colour, then the cards and fields of the layout
+        static void PaintBackdrop(HDC hdc, const RECT& rc) {
+            static HBRUSH bg = CreateSolidBrush(Palette::Bg);
+            FillRect(hdc, &rc, bg);
+            if (g_dashboardLayout) Renderer::DrawNode(hdc, g_dashboardLayout);
+        }
+
+        // One row of an owner-drawn list: "left\tright", the right part smaller and coloured by list
+        static void DrawListRow(const DRAWITEMSTRUCT* di) {
+            static HBRUSH field = CreateSolidBrush(Palette::Field);
+            HDC hdc = di->hDC;
+            RECT rc = di->rcItem;
+            FillRect(hdc, &rc, field);
+            if (di->itemID == (UINT)-1) return;
+
+            if (di->itemState & ODS_SELECTED) {
+                Gdiplus::Graphics g(hdc);
+                g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+                Gdiplus::REAL x = (Gdiplus::REAL)rc.left + 1, y = (Gdiplus::REAL)rc.top + 1;
+                Gdiplus::REAL w = (Gdiplus::REAL)(rc.right - rc.left) - 2, h = (Gdiplus::REAL)(rc.bottom - rc.top) - 2;
+                Gdiplus::REAL d = Dpi::ScaleF(12.0f);
+                Gdiplus::GraphicsPath path;
+                path.AddArc(x, y, d, d, 180, 90); path.AddArc(x + w - d, y, d, d, 270, 90);
+                path.AddArc(x + w - d, y + h - d, d, d, 0, 90); path.AddArc(x, y + h - d, d, d, 90, 90);
+                path.CloseFigure();
+                Gdiplus::SolidBrush tint(Gdiplus::Color(255, GetRValue(Palette::AccentTint), GetGValue(Palette::AccentTint), GetBValue(Palette::AccentTint)));
+                g.FillPath(&tint, &path);
+            }
+
+            int len = (int)SendMessageW(di->hwndItem, LB_GETTEXTLEN, di->itemID, 0);
+            if (len <= 0) return;
+            std::wstring textAll(len + 1, L'\0');
+            SendMessageW(di->hwndItem, LB_GETTEXT, di->itemID, (LPARAM)&textAll[0]);
+            textAll.resize(len);
+            size_t tab = textAll.find(L'\t');
+            std::wstring left = textAll.substr(0, tab);
+            std::wstring right = tab == std::wstring::npos ? L"" : textAll.substr(tab + 1);
+
+            COLORREF rightColor = Palette::Muted;
+            if (di->CtlID == ID_LIST_EARNED) rightColor = Palette::Accent;
+            if (di->CtlID == ID_LIST_SPENT) rightColor = Palette::Danger;
+
+            SetBkMode(hdc, TRANSPARENT);
+            HGDIOBJ oldFont = SelectObject(hdc, g_hFontNormal);
+            RECT rr = rc; rr.right -= Dpi::Scale(10);
+            int rightW = 0;
+            if (!right.empty()) {
+                SelectObject(hdc, g_hFontSmall);
+                RECT measure = { 0, 0, 0, 0 };
+                DrawTextW(hdc, right.c_str(), -1, &measure, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                rightW = std::min<int>(measure.right, (rc.right - rc.left) / 2);
+                rr.left = rr.right - rightW;
+                SetTextColor(hdc, rightColor);
+                DrawTextW(hdc, right.c_str(), -1, &rr, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                SelectObject(hdc, g_hFontNormal);
+            }
+            RECT lr = rc;
+            lr.left += Dpi::Scale(10);
+            lr.right -= Dpi::Scale(10) + (rightW ? rightW + Dpi::Scale(12) : 0);
+            SetTextColor(hdc, Palette::Text);
+            DrawTextW(hdc, left.c_str(), -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            SelectObject(hdc, oldFont);
+        }
+
+        // Lights a text box's or list's field up while it has the keyboard focus
+        static void SetFieldFocus(HWND parent, HWND control, bool focused) {
+            auto it = g_fieldOf.find(control);
+            if (it == g_fieldOf.end()) return;
+            it->second->style.borderColor = focused ? Palette::Accent : Palette::FieldBorder;
+            InvalidateRect(parent, &it->second->calculatedBounds, FALSE);
+        }
+
         std::vector<TaskItem> recentFavorites;
         std::vector<std::string> curRedirectTriggers;
         std::vector<std::string> curRedirectTargets = {
-            "- Select Productive Destination -",
+            "Pick a destination",
             "https://en.wikipedia.org/wiki/Special:Random",
             "https://khanacademy.org",
-            "https://freecodecamp.org",
-            "CUSTOM"
+            "https://freecodecamp.org"
         };
 
         void SyncHostsFileFromDB() {
@@ -140,10 +233,16 @@ namespace RHC {
             ShowWindow(g_hBtnFav1, recentFavorites.size() > 0 ? SW_SHOW : SW_HIDE);
             ShowWindow(g_hBtnFav2, recentFavorites.size() > 1 ? SW_SHOW : SW_HIDE);
             ShowWindow(g_hBtnFav3, recentFavorites.size() > 2 ? SW_SHOW : SW_HIDE);
+            SetWindowTextW(g_hLblRecent, recentFavorites.empty() ? L"RECENT  ·  WHAT YOU SPEND ON SHOWS UP HERE FOR ONE CLICK" : L"RECENT");
 
-            if (recentFavorites.size() > 0) SetWindowTextW(g_hBtnFav1, (L"⭐ " + recentFavorites[0].name).c_str());
-            if (recentFavorites.size() > 1) SetWindowTextW(g_hBtnFav2, (L"⭐ " + recentFavorites[1].name).c_str());
-            if (recentFavorites.size() > 2) SetWindowTextW(g_hBtnFav3, (L"⭐ " + recentFavorites[2].name).c_str());
+            if (recentFavorites.size() > 0) SetWindowTextW(g_hBtnFav1, recentFavorites[0].name.c_str());
+            if (recentFavorites.size() > 1) SetWindowTextW(g_hBtnFav2, recentFavorites[1].name.c_str());
+            if (recentFavorites.size() > 2) SetWindowTextW(g_hBtnFav3, recentFavorites[2].name.c_str());
+        }
+
+        static std::wstring MinutesText(const std::string& sign, const std::string& mins) {
+            if (mins.empty() || mins == "0") return L"";
+            return RHC::Utils::utf8_to_wstring(sign + mins + " min");
         }
 
         void RefreshLogsUI() {
@@ -154,15 +253,15 @@ namespace RHC {
             for (const auto& entry : RHC::StringUtils::split(db.getString("MOMENTUM_EARNED_TODAY", ""), ',')) {
                 auto parts = RHC::StringUtils::split(entry, '|');
                 if (parts.size() >= 2) {
-                    std::wstring txt = RHC::Utils::utf8_to_wstring("🟢 +" + parts[1] + "m : " + parts[0]);
+                    std::wstring txt = RHC::Utils::utf8_to_wstring(parts[0]) + L"\t" + MinutesText("+", parts[1]);
                     SendMessageW(g_hListEarned, LB_ADDSTRING, 0, (LPARAM)txt.c_str());
                 }
             }
-            
+
             for (const auto& entry : RHC::StringUtils::split(db.getString("MOMENTUM_SPENT_TODAY", ""), ',')) {
                 auto parts = RHC::StringUtils::split(entry, '|');
                 if (parts.size() >= 2) {
-                    std::wstring txt = RHC::Utils::utf8_to_wstring("🔴 -" + parts[1] + "m : " + parts[0]);
+                    std::wstring txt = RHC::Utils::utf8_to_wstring(parts[0]) + L"\t" + MinutesText("\xE2\x88\x92", parts[1]);
                     SendMessageW(g_hListSpent, LB_ADDSTRING, 0, (LPARAM)txt.c_str());
                 }
             }
@@ -175,7 +274,7 @@ namespace RHC {
             RHC::DatabaseManager db("rhc_state.db");
             
             curRedirectTriggers.clear();
-            curRedirectTriggers.push_back("- Select Trigger -");
+            curRedirectTriggers.push_back("When this is blocked");
             
             auto parseTriggers = [](const std::string& str) {
                 for (const auto& entry : RHC::StringUtils::split(str, ',')) {
@@ -191,7 +290,12 @@ namespace RHC {
             for (const auto& r : RHC::StringUtils::split(db.getString("REDIRECTS", ""), ',')) {
                 if (r.empty()) continue;
                 auto parts = RHC::StringUtils::split(r, '|');
-                if (parts.size() == 2) SendMessageW(g_hListRedirects, LB_ADDSTRING, 0, (LPARAM)RHC::Utils::utf8_to_wstring("⚡ " + parts[0] + " -> " + parts[1]).c_str());
+                if (parts.size() == 2) {
+                    std::string target = parts[1];
+                    size_t scheme = target.find("://");
+                    if (scheme != std::string::npos) target = target.substr(scheme + 3);
+                    SendMessageW(g_hListRedirects, LB_ADDSTRING, 0, (LPARAM)(RHC::Utils::utf8_to_wstring(parts[0]) + L"\topens " + RHC::Utils::utf8_to_wstring(target)).c_str());
+                }
             }
         }
 
@@ -202,14 +306,16 @@ namespace RHC {
             std::string pendingDeletions = db.getString("PENDING_DELETIONS", "");
             long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
-            auto parseAndAdd =[pendingDeletions, now](const std::string& str, const std::string& icon) {
+            g_blockTargets.clear();
+            auto parseAndAdd =[pendingDeletions, now](const std::string& str, const std::string& kind) {
                 for (const auto& entry : RHC::StringUtils::split(str, ',')) {
                     if (!entry.empty()) {
                         auto parts = RHC::StringUtils::split(entry, '|');
-                        std::string disp = icon + " " + parts[0];
-                        if (parts.size() >= 3) disp += " | Defeats: " + parts[2];
-                        if (parts.size() >= 4 && !parts[3].empty() && parts[3] != "None") disp += " [" + parts[3] + "]";
-                        
+                        // "steam.exe<tab>App · defeated 3× · free 18:00-19:00 · removing in 49h 59m"
+                        std::string disp = parts[0] + "\t" + kind;
+                        if (parts.size() >= 3) disp += " \xC2\xB7 defeated " + parts[2] + "\xC3\x97";
+                        if (parts.size() >= 4 && !parts[3].empty() && parts[3] != "None") disp += " \xC2\xB7 free " + parts[3];
+
                         // Parse remaining scheduled deletion timer if currently locked down
                         for (const auto& pending : RHC::StringUtils::split(pendingDeletions, ',')) {
                             auto pendingParts = RHC::StringUtils::split(pending, '|');
@@ -219,19 +325,20 @@ namespace RHC {
                                     long long diff = unlockTime - now;
                                     long long hours = diff / 3600000;
                                     long long mins = (diff % 3600000) / 60000;
-                                    disp += " [Pending Delete - " + std::to_string(hours) + "h " + std::to_string(mins) + "m left]";
+                                    disp += " \xC2\xB7 removing in " + std::to_string(hours) + "h " + std::to_string(mins) + "m";
                                 } else {
-                                    disp += " [Pending Delete - READY]";
+                                    disp += " \xC2\xB7 ready to remove";
                                 }
                             }
                         }
 
                         SendMessageW(g_hListBlocks, LB_ADDSTRING, 0, (LPARAM)RHC::Utils::utf8_to_wstring(disp).c_str());
+                        g_blockTargets.push_back(parts[0]);
                     }
                 }
             };
-            parseAndAdd(db.getString("BLOCKLIST_EXE", ""), "🖥️");
-            parseAndAdd(db.getString("BLOCKLIST_WEB", ""), "🌐");
+            parseAndAdd(db.getString("BLOCKLIST_EXE", ""), "App");
+            parseAndAdd(db.getString("BLOCKLIST_WEB", ""), "Website");
             RefreshLogsUI();
             RefreshRedirectsUI();
         }
@@ -334,7 +441,7 @@ namespace RHC {
 
         void UpdateDashboardText() {
             RHC::DatabaseManager db("rhc_state.db");
-            std::wstring text = std::to_wstring(RHC::MomentumEngine::calculateCurrentMomentum(db)) + L" MINS AVAILABLE";
+            std::wstring text = std::to_wstring(RHC::MomentumEngine::calculateCurrentMomentum(db)) + L" min";
             SetWindowTextW(g_hMomentumText, text.c_str());
         }
 
@@ -408,292 +515,234 @@ namespace RHC {
         LRESULT CALLBACK DashboardProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
             switch (uMsg) {
                 case WM_CREATE: {
-                    g_hFontGiant = CreateFontW(RHC::UI::Dpi::Scale(40), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-                    g_hFontTitle = CreateFontW(RHC::UI::Dpi::Scale(22), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-                    g_hFontNormal = CreateFontW(RHC::UI::Dpi::Scale(16), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
-                    g_hFontEmoji = CreateFontW(RHC::UI::Dpi::Scale(16), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI Emoji");
-                    g_hFontSmall = CreateFontW(RHC::UI::Dpi::Scale(14), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+                    // Fonts. Segoe UI Emoji only where item names start with an emoji (task lists)
+                    g_hFontGiant  = CreateFontW(Dpi::Scale(44), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+                    g_hFontTitle  = CreateFontW(Dpi::Scale(17), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+                    g_hFontNormal = CreateFontW(Dpi::Scale(15), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+                    g_hFontEmoji  = CreateFontW(Dpi::Scale(15), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI Emoji");
+                    g_hFontSmall  = CreateFontW(Dpi::Scale(13), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+                    static HFONT fontCaps   = CreateFontW(Dpi::Scale(12), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+                    static HFONT fontButton = CreateFontW(Dpi::Scale(14), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
 
-                    auto addText = [hwnd](int x, int y, int w, int h, const wchar_t* txt, HFONT font) { HWND t = CreateWindowExW(0, L"STATIC", txt, WS_CHILD | WS_VISIBLE | SS_CENTER, x, y, w, h, hwnd, NULL, NULL, NULL); SendMessage(t, WM_SETFONT, (WPARAM)font, TRUE); return t; };
-                    
-                    HWND hTitle1 = addText(0, 10, 780, 30, L"1. NEW OVERCOME", g_hFontTitle);
-                    
-                    HWND hLblApp = addText(20, 42, 180, 15, L"App Name (.exe)", g_hFontSmall);
-                    HWND hLblAppTime = addText(210, 42, 80, 15, L"Bypass Window", g_hFontSmall);
-                    HWND hBtnAppHelp = CreateWindowExW(0, L"BUTTON", L"?", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 292, 39, 16, 16, hwnd, (HMENU)ID_BTN_BYPASS_HELP, NULL, NULL);
+                    // Dark scroll bars for the dashboard and its lists (Windows 10 1809 and later)
+                    SetWindowTheme(hwnd, L"DarkMode_Explorer", NULL);
 
-                    HWND hLblWeb = addText(400, 42, 180, 15, L"Domain (e.g. site.com)", g_hFontSmall);
-                    HWND hLblWebTime = addText(590, 42, 80, 15, L"Bypass Window", g_hFontSmall);
-                    HWND hBtnWebHelp = CreateWindowExW(0, L"BUTTON", L"?", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 672, 39, 16, 16, hwnd, (HMENU)ID_BTN_BYPASS_HELP, NULL, NULL);
-
-                    SendMessage(hBtnAppHelp, WM_SETFONT, (WPARAM)g_hFontSmall, TRUE);
-                    SendMessage(hBtnWebHelp, WM_SETFONT, (WPARAM)g_hFontSmall, TRUE);
-                    RHC::UI::SmoothButton::Attach(hBtnAppHelp); RHC::UI::SmoothButton::Attach(hBtnWebHelp);
-                    
-                    g_hComboAppBlock = CreateWindowExW(WS_EX_CLIENTEDGE, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP, 20, 60, 180, 200, hwnd, NULL, NULL, NULL);
-                    g_hEditAppTime = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 210, 60, 80, 25, hwnd, NULL, NULL, NULL);
-                    HWND bAddApp = CreateWindowExW(0, L"BUTTON", L"Block App", WS_CHILD | WS_VISIBLE, 300, 60, 80, 25, hwnd, (HMENU)ID_BTN_ADD_APP, NULL, NULL);
-                    PopulateInstalledAppsCombo(g_hComboAppBlock);
-                    
-                    g_hEditWebBlock = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"reddit.com", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 400, 60, 180, 25, hwnd, NULL, NULL, NULL);
-                    g_hEditWebTime = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE, 590, 60, 80, 25, hwnd, NULL, NULL, NULL);
-                    HWND bAddWeb = CreateWindowExW(0, L"BUTTON", L"Block Web", WS_CHILD | WS_VISIBLE, 680, 60, 80, 25, hwnd, (HMENU)ID_BTN_ADD_WEB, NULL, NULL);
-
-                    SendMessageW(g_hEditAppTime, EM_SETCUEBANNER, FALSE, (LPARAM)L"HH:MM-HH:MM");
-                    SendMessageW(g_hEditWebTime, EM_SETCUEBANNER, FALSE, (LPARAM)L"HH:MM-HH:MM");
-
-                    RHC::UI::SmoothButton::Attach(bAddApp); RHC::UI::SmoothButton::Attach(bAddWeb);
-                    
-                    HWND hTitle2 = addText(0, 100, 780, 30, L"2. ACTIVELY OVERCOMING", g_hFontTitle);
-                    g_hListBlocks = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", NULL, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOINTEGRALHEIGHT, 20, 130, 600, 80, hwnd, (HMENU)ID_LIST_BLOCKS, NULL, NULL);
-                    HWND bRemoveBlock = CreateWindowExW(0, L"BUTTON", L"🗑️ Remove Block", WS_CHILD | WS_VISIBLE, 630, 130, 130, 35, hwnd, (HMENU)ID_BTN_REMOVE_BLOCK, NULL, NULL);
-                    RHC::UI::SmoothButton::Attach(bRemoveBlock);
-
-                    HWND hTitle3 = addText(0, 220, 780, 30, L"3. HABIT SUBSTITUTION", g_hFontTitle);
-                    g_hComboRedirectTrigger = CreateWindowExW(WS_EX_CLIENTEDGE, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 20, 250, 200, 200, hwnd, NULL, NULL, NULL);
-                    HWND hArrow = addText(230, 250, 40, 25, L"➡️", g_hFontEmoji);
-                    g_hComboRedirectTarget = CreateWindowExW(WS_EX_CLIENTEDGE, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 280, 250, 200, 200, hwnd, NULL, NULL, NULL);
-                    for (const auto& t : curRedirectTargets) SendMessageW(g_hComboRedirectTarget, CB_ADDSTRING, 0, (LPARAM)RHC::Utils::utf8_to_wstring(t).c_str()); SendMessageW(g_hComboRedirectTarget, CB_SETCURSEL, 0, 0);
-                    
-                    g_hEditRedirectCustom = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"Custom URL/Exe", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 490, 250, 160, 25, hwnd, NULL, NULL, NULL);
-                    HWND bAddRedirect = CreateWindowExW(0, L"BUTTON", L"Link", WS_CHILD | WS_VISIBLE, 660, 250, 100, 25, hwnd, (HMENU)ID_BTN_ADD_REDIRECT, NULL, NULL);
-                    RHC::UI::SmoothButton::Attach(bAddRedirect);
-                    g_hListRedirects = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", NULL, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOINTEGRALHEIGHT, 20, 285, 740, 60, hwnd, NULL, NULL, NULL);
-
-                    g_hMomentumText = addText(0, 360, 780, 50, L"0 MINS AVAILABLE", g_hFontGiant);
-                    
-                    HWND hTitleEarned = addText(20, 420, 360, 20, L"EARNED", g_hFontTitle);
-                    HWND hTitleSpent = addText(400, 420, 360, 20, L"SPENT LEDGER", g_hFontTitle);
-                    g_hListEarned = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", NULL, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOINTEGRALHEIGHT, 20, 445, 360, 120, hwnd, (HMENU)ID_LIST_EARNED, NULL, NULL);
-                    g_hListSpent = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", NULL, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOINTEGRALHEIGHT, 400, 445, 360, 120, hwnd, (HMENU)ID_LIST_SPENT, NULL, NULL);
-
-                    HWND hTitle6 = addText(0, 580, 780, 30, L"6. SPEND MOMENTUM", g_hFontTitle);
-                    HWND bExecPhys = NULL, bExecMent = NULL, bExecWork = NULL, bExecChor = NULL;
-                    auto buildCat = [hwnd](int x, int y, int cID, int bID, const std::string& cat, HWND& outBtn) {
-                        HWND hCombo = CreateWindowExW(WS_EX_CLIENTEDGE, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, x, y, 250, 200, hwnd, (HMENU)(UINT_PTR)cID, NULL, NULL);
-                        outBtn = CreateWindowExW(0, L"BUTTON", L"EXECUTE", WS_CHILD | WS_VISIBLE, x+260, y, 100, 25, hwnd, (HMENU)(UINT_PTR)bID, NULL, NULL);
-                        for (auto& t : g_CategorizedTasks[cat]) SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)t.name.c_str());
-                        SendMessageW(hCombo, CB_SETCURSEL, 0, 0); SendMessageW(hCombo, WM_SETFONT, (WPARAM)g_hFontEmoji, TRUE);
-                        RHC::UI::SmoothButton::Attach(outBtn); return hCombo;
+                    // ---- Controls ----
+                    auto text = [hwnd](const wchar_t* t, HFONT f, LONG_PTR tag, DWORD align = SS_LEFT) {
+                        HWND h = CreateWindowExW(0, L"STATIC", t, WS_CHILD | WS_VISIBLE | align | SS_NOPREFIX | SS_ENDELLIPSIS, 0, 0, 0, 0, hwnd, NULL, NULL, NULL);
+                        SendMessageW(h, WM_SETFONT, (WPARAM)f, FALSE);
+                        SetWindowLongPtrW(h, GWLP_USERDATA, tag);
+                        return h;
                     };
-                    g_hComboPhysical = buildCat(20, 610, ID_COMBO_PHYSICAL, ID_BTN_EXEC_PHYSICAL, "Physical", bExecPhys);
-                    g_hComboMental   = buildCat(400, 610, ID_COMBO_MENTAL, ID_BTN_EXEC_MENTAL, "Mental", bExecMent);
-                    g_hComboWork     = buildCat(20, 650, ID_COMBO_WORK, ID_BTN_EXEC_WORK, "Work", bExecWork);
-                    g_hComboChores   = buildCat(400, 650, ID_COMBO_CHORES, ID_BTN_EXEC_CHORES, "Chores", bExecChor);
+                    auto button = [hwnd](const wchar_t* t, int id, const Theme& theme) {
+                        HWND h = CreateWindowExW(0, L"BUTTON", t, WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR)id, NULL, NULL);
+                        SendMessageW(h, WM_SETFONT, (WPARAM)fontButton, FALSE);
+                        SmoothButton::Attach(h, theme);
+                        return h;
+                    };
+                    auto edit = [hwnd](const wchar_t* cue) {
+                        HWND h = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 0, 0, 0, 0, hwnd, NULL, NULL, NULL);
+                        SendMessageW(h, WM_SETFONT, (WPARAM)g_hFontNormal, FALSE);
+                        SendMessageW(h, EM_SETCUEBANNER, TRUE, (LPARAM)cue);
+                        return h;
+                    };
+                    auto combo = [hwnd](DWORD kind, int id, HFONT f) {
+                        HWND h = CreateWindowExW(0, L"COMBOBOX", L"", WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | kind, 0, 0, 0, Dpi::Scale(240), hwnd, (HMENU)(UINT_PTR)id, NULL, NULL);
+                        SendMessageW(h, WM_SETFONT, (WPARAM)f, FALSE);
+                        return h;
+                    };
+                    auto list = [hwnd](int id) {
+                        HWND h = CreateWindowExW(0, L"LISTBOX", NULL, WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY,
+                                                 0, 0, 0, 0, hwnd, (HMENU)(UINT_PTR)id, NULL, NULL);
+                        SendMessageW(h, WM_SETFONT, (WPARAM)g_hFontNormal, FALSE);
+                        SetWindowTheme(h, L"DarkMode_Explorer", NULL);
+                        return h;
+                    };
 
-                    HWND hTitleRecent = addText(0, 700, 780, 20, L"RECENT QUICK ACTIONS", g_hFontNormal);
-                    g_hBtnFav1 = CreateWindowExW(0, L"BUTTON", L"Fav 1", WS_CHILD, 20, 730, 230, 40, hwnd, (HMENU)ID_BTN_FAV1, NULL, NULL);
-                    g_hBtnFav2 = CreateWindowExW(0, L"BUTTON", L"Fav 2", WS_CHILD, 275, 730, 230, 40, hwnd, (HMENU)ID_BTN_FAV2, NULL, NULL);
-                    g_hBtnFav3 = CreateWindowExW(0, L"BUTTON", L"Fav 3", WS_CHILD, 530, 730, 230, 40, hwnd, (HMENU)ID_BTN_FAV3, NULL, NULL);
-                    RHC::UI::SmoothButton::Attach(g_hBtnFav1); RHC::UI::SmoothButton::Attach(g_hBtnFav2); RHC::UI::SmoothButton::Attach(g_hBtnFav3);
+                    // Momentum
+                    HWND hLblMomentum = text(L"MOMENTUM AVAILABLE", fontCaps, TAG_MUTED);
+                    g_hMomentumText = text(L"0 min", g_hFontGiant, TAG_ACCENT);
+                    HWND hMomentumHint = text(L"Earned by resisting a block. Unspent minutes fade after two hours.", g_hFontSmall, TAG_MUTED);
+                    HWND bOverride = button(L"System Override", ID_TRAY_OVERRIDE, Theme::Secondary());
+                    HWND bNightfall = button(L"Nightfall Schedule", ID_TRAY_NIGHTFALL, Theme::Secondary());
 
-                    HWND bOverride = CreateWindowExW(0, L"BUTTON", L"⚙️ System Override", WS_CHILD | WS_VISIBLE, 20, 800, 230, 40, hwnd, (HMENU)ID_TRAY_OVERRIDE, NULL, NULL);
-                    HWND bNightfall = CreateWindowExW(0, L"BUTTON", L"🌙 Nightfall Schedule", WS_CHILD | WS_VISIBLE, 275, 800, 230, 40, hwnd, (HMENU)ID_TRAY_NIGHTFALL, NULL, NULL);
-                    HWND bDevConsole = CreateWindowExW(0, L"BUTTON", L"💻 Dev Console (CLI)", WS_CHILD | WS_VISIBLE, 275, 850, 230, 40, hwnd, (HMENU)ID_BTN_DEV_CONSOLE, NULL, NULL);
-                    
-                    RHC::UI::SmoothButton::Attach(bOverride); 
-                    RHC::UI::SmoothButton::Attach(bNightfall); RHC::UI::SmoothButton::Attach(bDevConsole);
+                    // Spend
+                    HWND hTitleSpend = text(L"Spend Momentum", g_hFontTitle, TAG_TEXT);
+                    HWND hDescSpend = text(L"Did something worthwhile? Log it to spend the minutes you've earned.", g_hFontSmall, TAG_MUTED);
+                    HWND bExecPhys = NULL, bExecMent = NULL, bExecWork = NULL, bExecChor = NULL;
+                    auto buildCat = [&](int cID, int bID, const std::string& cat, HWND& outBtn) {
+                        HWND hCombo = combo(CBS_DROPDOWNLIST, cID, g_hFontEmoji);
+                        for (auto& t : g_CategorizedTasks[cat]) SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)t.name.c_str());
+                        SendMessageW(hCombo, CB_SETCURSEL, 0, 0);
+                        outBtn = button(L"Spend", bID, Theme::Primary());
+                        return hCombo;
+                    };
+                    g_hComboPhysical = buildCat(ID_COMBO_PHYSICAL, ID_BTN_EXEC_PHYSICAL, "Physical", bExecPhys);
+                    g_hComboMental   = buildCat(ID_COMBO_MENTAL, ID_BTN_EXEC_MENTAL, "Mental", bExecMent);
+                    g_hComboWork     = buildCat(ID_COMBO_WORK, ID_BTN_EXEC_WORK, "Work", bExecWork);
+                    g_hComboChores   = buildCat(ID_COMBO_CHORES, ID_BTN_EXEC_CHORES, "Chores", bExecChor);
+                    g_hLblRecent = text(L"RECENT", fontCaps, TAG_MUTED);
+                    g_hBtnFav1 = button(L"", ID_BTN_FAV1, Theme::Secondary());
+                    g_hBtnFav2 = button(L"", ID_BTN_FAV2, Theme::Secondary());
+                    g_hBtnFav3 = button(L"", ID_BTN_FAV3, Theme::Secondary());
+                    SendMessageW(g_hBtnFav1, WM_SETFONT, (WPARAM)g_hFontEmoji, FALSE);
+                    SendMessageW(g_hBtnFav2, WM_SETFONT, (WPARAM)g_hFontEmoji, FALSE);
+                    SendMessageW(g_hBtnFav3, WM_SETFONT, (WPARAM)g_hFontEmoji, FALSE);
 
-                    // =======================================================
-                    // INITIALIZE THE FLEX ENGINE LAYOUT TREE FOR RESIZING
-                    // =======================================================
+                    // Block
+                    HWND hTitleBlock = text(L"Block an app or site", g_hFontTitle, TAG_TEXT);
+                    HWND hDescBlock = text(L"Leave the bypass window empty to block it around the clock.", g_hFontSmall, TAG_MUTED);
+                    HWND hLblBypass = text(L"BYPASS WINDOW", fontCaps, TAG_MUTED);
+                    HWND hBtnHelp = button(L"?", ID_BTN_BYPASS_HELP, Theme::Secondary());
+                    g_hComboAppBlock = combo(CBS_DROPDOWN | CBS_AUTOHSCROLL, 0, g_hFontNormal);
+                    SendMessageW(g_hComboAppBlock, CB_SETCUEBANNER, 0, (LPARAM)L"App, e.g. steam.exe");
+                    PopulateInstalledAppsCombo(g_hComboAppBlock);
+                    g_hEditAppTime = edit(L"18:00-19:00");
+                    HWND bAddApp = button(L"Block app", ID_BTN_ADD_APP, Theme::Primary());
+                    g_hEditWebBlock = edit(L"Website, e.g. reddit.com");
+                    g_hEditWebTime = edit(L"18:00-19:00");
+                    HWND bAddWeb = button(L"Block site", ID_BTN_ADD_WEB, Theme::Primary());
+
+                    // Active blocks
+                    HWND hTitleBlocks = text(L"Active blocks", g_hFontTitle, TAG_TEXT);
+                    g_hListBlocks = list(ID_LIST_BLOCKS);
+                    HWND hHintRemove = text(L"Removing a block takes three days to go through.", g_hFontSmall, TAG_MUTED);
+                    HWND bRemoveBlock = button(L"Remove block", ID_BTN_REMOVE_BLOCK, Theme::Danger());
+
+                    // Habit swaps
+                    HWND hTitleSwaps = text(L"Habit swaps", g_hFontTitle, TAG_TEXT);
+                    HWND hDescSwaps = text(L"When a block fires, open something better instead.", g_hFontSmall, TAG_MUTED);
+                    g_hComboRedirectTrigger = combo(CBS_DROPDOWNLIST, 0, g_hFontNormal);
+                    HWND hArrow = text(L"→", g_hFontTitle, TAG_MUTED, SS_CENTER);
+                    g_hComboRedirectTarget = combo(CBS_DROPDOWNLIST, 0, g_hFontNormal);
+                    for (const auto& t : curRedirectTargets) SendMessageW(g_hComboRedirectTarget, CB_ADDSTRING, 0, (LPARAM)RHC::Utils::utf8_to_wstring(t).c_str());
+                    SendMessageW(g_hComboRedirectTarget, CB_SETCURSEL, 0, 0);
+                    g_hEditRedirectCustom = edit(L"or your own URL / app");
+                    HWND bAddRedirect = button(L"Add swap", ID_BTN_ADD_REDIRECT, Theme::Primary());
+                    g_hListRedirects = list(ID_LIST_REDIRECTS);
+
+                    // Today
+                    HWND hTitleToday = text(L"Today", g_hFontTitle, TAG_TEXT);
+                    HWND hTitleEarned = text(L"EARNED", fontCaps, TAG_MUTED);
+                    HWND hTitleSpent = text(L"SPENT", fontCaps, TAG_MUTED);
+                    g_hListEarned = list(ID_LIST_EARNED);
+                    g_hListSpent = list(ID_LIST_SPENT);
+
+                    HWND bDevConsole = button(L"Developer console", ID_BTN_DEV_CONSOLE, Theme::Ghost(Palette::Bg));
+                    SendMessageW(bDevConsole, WM_SETFONT, (WPARAM)g_hFontSmall, FALSE);
+
+                    for (HWND c : { g_hComboAppBlock, g_hComboRedirectTrigger, g_hComboRedirectTarget,
+                                    g_hComboPhysical, g_hComboMental, g_hComboWork, g_hComboChores }) {
+                        SetWindowSubclass(c, ComboWheelProc, 1, 0);
+                        FlatCombo::Attach(c);
+                    }
+
+                    // ---- Layout: a column of cards ----
                     // No hwnd on the root: Arrange would SetWindowPos the dashboard itself to
                     // its own client rect (moving it to the screen corner and shrinking it)
                     g_dashboardLayout = new UINode();
-                    CSSEngine::ParseInline("padding: 10px 20px; flex-direction: column; justify-content: start; align-items: stretch;", g_dashboardLayout->style, g_dashboardLayout->layout);
+                    CSSEngine::ParseInline("padding: 20px 20px 12px 20px; flex-direction: column; align-items: stretch;", g_dashboardLayout->style, g_dashboardLayout->layout);
 
-                    // Row 0: Section 1 Title
-                    UINode* t1Node = new UINode(hTitle1);
-                    CSSEngine::ParseInline("height: 30px; margin-top: 10px;", t1Node->style, t1Node->layout);
-                    g_dashboardLayout->AddChild(t1Node);
+                    auto add = [](UINode* parent, HWND h, const std::string& css) {
+                        UINode* n = new UINode(h);
+                        CSSEngine::ParseInline(css, n->style, n->layout);
+                        parent->AddChild(n);
+                        return n;
+                    };
+                    auto px = [](int v) { return std::to_string(v) + "px"; };
+                    const std::string cardCss = "background: " + Palette::Css(Palette::Card) + "; border: 1px solid " + Palette::Css(Palette::CardBorder) +
+                                                "; border-radius: 12px; flex-direction: column; align-items: stretch; margin-bottom: 14px;";
+                    const std::string fieldCss = "background: " + Palette::Css(Palette::Field) + "; border: 1px solid " + Palette::Css(Palette::FieldBorder) +
+                                                 "; border-radius: 8px; flex-direction: row; align-items: center;";
+                    auto card = [&](HWND title, HWND desc) {
+                        UINode* c = add(g_dashboardLayout, NULL, cardCss + " padding: 16px 18px 18px 18px;");
+                        add(c, title, "height: 24px;");
+                        if (desc) add(c, desc, "height: 18px; margin-top: 2px;");
+                        return c;
+                    };
+                    auto row = [&](UINode* parent, int h, const std::string& extra = "") {
+                        return add(parent, NULL, "height: " + px(h) + "; flex-direction: row; align-items: center; margin-top: 12px;" + extra);
+                    };
+                    // A text box or list inside a rounded field; the field lights up while it has focus
+                    auto field = [&](UINode* parent, HWND h, const std::string& sizeCss, bool isList) {
+                        UINode* f = add(parent, NULL, fieldCss + sizeCss + (isList ? " padding: 5px 4px;" : " padding: 0 12px;"));
+                        add(f, h, isList ? "flex-grow: 1; align-self: stretch;" : "flex-grow: 1; height: 18px;");
+                        g_fieldOf[h] = f;
+                        return f;
+                    };
+                    auto fit = [](UINode* col) { col->layout.height = MeasureColumnHeight(col); };
 
-                    // Row 0b: labels over the inputs. Each label has its box's width and margin,
-                    // and the "?" sits in the gap over the Block button (16 + 64 = its 80), so
-                    // the columns line up at every scale.
-                    UINode* rowLabels = new UINode();
-                    CSSEngine::ParseInline("height: 18px; flex-direction: row; justify-content: space-between; align-items: center;", rowLabels->style, rowLabels->layout);
-                    g_dashboardLayout->AddChild(rowLabels);
+                    // Momentum: the number, and the two settings windows beside it
+                    UINode* hero = add(g_dashboardLayout, NULL, cardCss + " padding: 18px 20px; flex-direction: row; align-items: center; height: 124px;");
+                    UINode* heroText = add(hero, NULL, "flex-grow: 1; height: 88px; flex-direction: column; margin-right: 16px;");
+                    add(heroText, hLblMomentum, "height: 16px;");
+                    add(heroText, g_hMomentumText, "height: 54px;");
+                    add(heroText, hMomentumHint, "height: 18px;");
+                    UINode* heroButtons = add(hero, NULL, "width: 190px; height: 82px; flex-direction: column;");
+                    add(heroButtons, bOverride, "height: 36px; margin-bottom: 10px;");
+                    add(heroButtons, bNightfall, "height: 36px;");
 
-                    rowLabels->AddChild(new UINode(hLblApp));
-                    CSSEngine::ParseInline("flex-grow: 2; height: 16px; margin-right: 10px;", rowLabels->children.back()->style, rowLabels->children.back()->layout);
-                    rowLabels->AddChild(new UINode(hLblAppTime));
-                    CSSEngine::ParseInline("width: 80px; height: 16px; margin-right: 10px;", rowLabels->children.back()->style, rowLabels->children.back()->layout);
-                    rowLabels->AddChild(new UINode(hBtnAppHelp));
-                    CSSEngine::ParseInline("width: 16px; height: 16px;", rowLabels->children.back()->style, rowLabels->children.back()->layout);
-                    rowLabels->AddChild(new UINode()); // rest of the space over the Block App button
-                    CSSEngine::ParseInline("width: 64px; height: 16px; margin-right: 20px;", rowLabels->children.back()->style, rowLabels->children.back()->layout);
-                    rowLabels->AddChild(new UINode(hLblWeb));
-                    CSSEngine::ParseInline("flex-grow: 2; height: 16px; margin-right: 10px;", rowLabels->children.back()->style, rowLabels->children.back()->layout);
-                    rowLabels->AddChild(new UINode(hLblWebTime));
-                    CSSEngine::ParseInline("width: 80px; height: 16px; margin-right: 10px;", rowLabels->children.back()->style, rowLabels->children.back()->layout);
-                    rowLabels->AddChild(new UINode(hBtnWebHelp));
-                    CSSEngine::ParseInline("width: 16px; height: 16px;", rowLabels->children.back()->style, rowLabels->children.back()->layout);
-                    rowLabels->AddChild(new UINode());
-                    CSSEngine::ParseInline("width: 64px; height: 16px;", rowLabels->children.back()->style, rowLabels->children.back()->layout);
-
-                    // Row 1: Add Blocks inputs
-                    UINode* rowInputs = new UINode();
-                    CSSEngine::ParseInline("height: 35px; flex-direction: row; justify-content: space-between; align-items: center; margin-bottom: 10px;", rowInputs->style, rowInputs->layout);
-                    g_dashboardLayout->AddChild(rowInputs);
-
-                    rowInputs->AddChild(new UINode(g_hComboAppBlock));
-                    CSSEngine::ParseInline("flex-grow: 2; height: 25px; margin-right: 10px;", rowInputs->children.back()->style, rowInputs->children.back()->layout);
-                    rowInputs->AddChild(new UINode(g_hEditAppTime));
-                    CSSEngine::ParseInline("width: 80px; height: 25px; margin-right: 10px;", rowInputs->children.back()->style, rowInputs->children.back()->layout);
-                    rowInputs->AddChild(new UINode(bAddApp));
-                    CSSEngine::ParseInline("width: 80px; height: 25px; margin-right: 20px;", rowInputs->children.back()->style, rowInputs->children.back()->layout);
-                    rowInputs->AddChild(new UINode(g_hEditWebBlock));
-                    CSSEngine::ParseInline("flex-grow: 2; height: 25px; margin-right: 10px;", rowInputs->children.back()->style, rowInputs->children.back()->layout);
-                    rowInputs->AddChild(new UINode(g_hEditWebTime));
-                    CSSEngine::ParseInline("width: 80px; height: 25px; margin-right: 10px;", rowInputs->children.back()->style, rowInputs->children.back()->layout);
-                    rowInputs->AddChild(new UINode(bAddWeb));
-                    CSSEngine::ParseInline("width: 80px; height: 25px;", rowInputs->children.back()->style, rowInputs->children.back()->layout);
-
-                    // Row 2: Section 2 Title
-                    UINode* t2Node = new UINode(hTitle2);
-                    CSSEngine::ParseInline("height: 30px; margin-top: 10px;", t2Node->style, t2Node->layout);
-                    g_dashboardLayout->AddChild(t2Node);
-
-                    // Row 3: Blocks active listbox & Remove button
-                    UINode* rowBlocks = new UINode();
-                    CSSEngine::ParseInline("height: 80px; flex-direction: row; justify-content: space-between; align-items: stretch; margin-bottom: 10px;", rowBlocks->style, rowBlocks->layout);
-                    g_dashboardLayout->AddChild(rowBlocks);
-
-                    rowBlocks->AddChild(new UINode(g_hListBlocks));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 80px; margin-right: 10px;", rowBlocks->children.back()->style, rowBlocks->children.back()->layout);
-                    rowBlocks->AddChild(new UINode(bRemoveBlock));
-                    CSSEngine::ParseInline("width: 130px; height: 35px; align-self: center;", rowBlocks->children.back()->style, rowBlocks->children.back()->layout);
-
-                    // Row 4: Section 3 Title
-                    UINode* t3Node = new UINode(hTitle3);
-                    CSSEngine::ParseInline("height: 30px; margin-top: 10px;", t3Node->style, t3Node->layout);
-                    g_dashboardLayout->AddChild(t3Node);
-
-                    // Row 5: Redirect triggers inputs
-                    UINode* rowRedirInputs = new UINode();
-                    CSSEngine::ParseInline("height: 35px; flex-direction: row; justify-content: space-between; align-items: center; margin-bottom: 10px;", rowRedirInputs->style, rowRedirInputs->layout);
-                    g_dashboardLayout->AddChild(rowRedirInputs);
-
-                    rowRedirInputs->AddChild(new UINode(g_hComboRedirectTrigger));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 25px; margin-right: 10px;", rowRedirInputs->children.back()->style, rowRedirInputs->children.back()->layout);
-                    rowRedirInputs->AddChild(new UINode(hArrow));
-                    CSSEngine::ParseInline("width: 40px; height: 25px; margin-right: 10px;", rowRedirInputs->children.back()->style, rowRedirInputs->children.back()->layout);
-                    rowRedirInputs->AddChild(new UINode(g_hComboRedirectTarget));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 25px; margin-right: 10px;", rowRedirInputs->children.back()->style, rowRedirInputs->children.back()->layout);
-                    rowRedirInputs->AddChild(new UINode(g_hEditRedirectCustom));
-                    CSSEngine::ParseInline("width: 160px; height: 25px; margin-right: 10px;", rowRedirInputs->children.back()->style, rowRedirInputs->children.back()->layout);
-                    rowRedirInputs->AddChild(new UINode(bAddRedirect));
-                    CSSEngine::ParseInline("width: 100px; height: 25px;", rowRedirInputs->children.back()->style, rowRedirInputs->children.back()->layout);
-
-                    // Row 6: Redirect lists listbox
-                    UINode* rowRedirList = new UINode(g_hListRedirects);
-                    CSSEngine::ParseInline("height: 60px; margin-bottom: 10px;", rowRedirList->style, rowRedirList->layout);
-                    g_dashboardLayout->AddChild(rowRedirList);
-
-                    // Row 7: Momentum Available display
-                    UINode* rowMins = new UINode(g_hMomentumText);
-                    CSSEngine::ParseInline("height: 50px; margin-bottom: 10px;", rowMins->style, rowMins->layout);
-                    g_dashboardLayout->AddChild(rowMins);
-
-                    // Row 8: Ledgers title elements
-                    UINode* rowLedgerTitles = new UINode();
-                    CSSEngine::ParseInline("height: 25px; flex-direction: row; justify-content: space-between; align-items: center;", rowLedgerTitles->style, rowLedgerTitles->layout);
-                    g_dashboardLayout->AddChild(rowLedgerTitles);
-
-                    rowLedgerTitles->AddChild(new UINode(hTitleEarned));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 20px; margin-right: 10px;", rowLedgerTitles->children.back()->style, rowLedgerTitles->children.back()->layout);
-                    rowLedgerTitles->AddChild(new UINode(hTitleSpent));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 20px;", rowLedgerTitles->children.back()->style, rowLedgerTitles->children.back()->layout);
-
-                    // Row 9: Ledgers listbox items
-                    UINode* rowLedgers = new UINode();
-                    CSSEngine::ParseInline("height: 120px; flex-direction: row; justify-content: space-between; align-items: stretch; margin-bottom: 10px;", rowLedgers->style, rowLedgers->layout);
-                    g_dashboardLayout->AddChild(rowLedgers);
-
-                    rowLedgers->AddChild(new UINode(g_hListEarned));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 120px; margin-right: 10px;", rowLedgers->children.back()->style, rowLedgers->children.back()->layout);
-                    rowLedgers->AddChild(new UINode(g_hListSpent));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 120px;", rowLedgers->children.back()->style, rowLedgers->children.back()->layout);
-
-                    // Row 10: Section 6 Title
-                    UINode* t6Node = new UINode(hTitle6);
-                    CSSEngine::ParseInline("height: 30px; margin-top: 10px;", t6Node->style, t6Node->layout);
-                    g_dashboardLayout->AddChild(t6Node);
-
-                    // Row 11: Spend Categories (Row 1)
-                    UINode* rowSpend1 = new UINode();
-                    CSSEngine::ParseInline("height: 35px; flex-direction: row; justify-content: space-between; align-items: center; margin-bottom: 10px;", rowSpend1->style, rowSpend1->layout);
-                    g_dashboardLayout->AddChild(rowSpend1);
-
-                    rowSpend1->AddChild(new UINode(g_hComboPhysical));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 25px; margin-right: 10px;", rowSpend1->children.back()->style, rowSpend1->children.back()->layout);
-                    rowSpend1->AddChild(new UINode(bExecPhys));
-                    CSSEngine::ParseInline("width: 100px; height: 25px; margin-right: 20px;", rowSpend1->children.back()->style, rowSpend1->children.back()->layout);
-                    rowSpend1->AddChild(new UINode(g_hComboMental));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 25px; margin-right: 10px;", rowSpend1->children.back()->style, rowSpend1->children.back()->layout);
-                    rowSpend1->AddChild(new UINode(bExecMent));
-                    CSSEngine::ParseInline("width: 100px; height: 25px;", rowSpend1->children.back()->style, rowSpend1->children.back()->layout);
-
-                    // Row 12: Spend Categories (Row 2)
-                    UINode* rowSpend2 = new UINode();
-                    CSSEngine::ParseInline("height: 35px; flex-direction: row; justify-content: space-between; align-items: center; margin-bottom: 10px;", rowSpend2->style, rowSpend2->layout);
-                    g_dashboardLayout->AddChild(rowSpend2);
-
-                    rowSpend2->AddChild(new UINode(g_hComboWork));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 25px; margin-right: 10px;", rowSpend2->children.back()->style, rowSpend2->children.back()->layout);
-                    rowSpend2->AddChild(new UINode(bExecWork));
-                    CSSEngine::ParseInline("width: 100px; height: 25px; margin-right: 20px;", rowSpend2->children.back()->style, rowSpend2->children.back()->layout);
-                    rowSpend2->AddChild(new UINode(g_hComboChores));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 25px; margin-right: 10px;", rowSpend2->children.back()->style, rowSpend2->children.back()->layout);
-                    rowSpend2->AddChild(new UINode(bExecChor));
-                    CSSEngine::ParseInline("width: 100px; height: 25px;", rowSpend2->children.back()->style, rowSpend2->children.back()->layout);
-
-                    // Row 13: Recent Quick Actions Title
-                    UINode* tRecentNode = new UINode(hTitleRecent);
-                    CSSEngine::ParseInline("height: 25px; margin-top: 10px;", tRecentNode->style, tRecentNode->layout);
-                    g_dashboardLayout->AddChild(tRecentNode);
-
-                    // Row 14: Favorites buttons
-                    UINode* rowFavs = new UINode();
-                    CSSEngine::ParseInline("height: 45px; flex-direction: row; justify-content: space-between; align-items: stretch; margin-bottom: 15px;", rowFavs->style, rowFavs->layout);
-                    g_dashboardLayout->AddChild(rowFavs);
-
-                    rowFavs->AddChild(new UINode(g_hBtnFav1));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 40px; margin-right: 10px;", rowFavs->children.back()->style, rowFavs->children.back()->layout);
-                    rowFavs->AddChild(new UINode(g_hBtnFav2));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 40px; margin-right: 10px;", rowFavs->children.back()->style, rowFavs->children.back()->layout);
-                    rowFavs->AddChild(new UINode(g_hBtnFav3));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 40px;", rowFavs->children.back()->style, rowFavs->children.back()->layout);
-
-                    // Row 15: Command strip utilities
-                    UINode* rowCmds = new UINode();
-                    CSSEngine::ParseInline("height: 45px; flex-direction: row; justify-content: space-between; align-items: stretch; margin-bottom: 10px;", rowCmds->style, rowCmds->layout);
-                    g_dashboardLayout->AddChild(rowCmds);
-
-                    rowCmds->AddChild(new UINode(bOverride));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 40px; margin-right: 10px;", rowCmds->children.back()->style, rowCmds->children.back()->layout);
-                    rowCmds->AddChild(new UINode(bNightfall));
-                    CSSEngine::ParseInline("flex-grow: 1; height: 40px;", rowCmds->children.back()->style, rowCmds->children.back()->layout);
-
-                    // Row 16: Developer Console trigger button
-                    UINode* rowDev = new UINode();
-                    CSSEngine::ParseInline("height: 45px; flex-direction: row; justify-content: center; align-items: stretch;", rowDev->style, rowDev->layout);
-                    g_dashboardLayout->AddChild(rowDev);
-
-                    rowDev->AddChild(new UINode(bDevConsole));
-                    CSSEngine::ParseInline("width: 230px; height: 40px;", rowDev->children.back()->style, rowDev->children.back()->layout);
-
-                    SendMessage(g_hComboAppBlock, WM_SETFONT, (WPARAM)g_hFontNormal, TRUE); SendMessage(g_hEditAppTime, WM_SETFONT, (WPARAM)g_hFontNormal, TRUE);
-                    SendMessage(g_hEditWebBlock, WM_SETFONT, (WPARAM)g_hFontNormal, TRUE); SendMessage(g_hEditWebTime, WM_SETFONT, (WPARAM)g_hFontNormal, TRUE);
-                    SendMessage(g_hComboRedirectTrigger, WM_SETFONT, (WPARAM)g_hFontNormal, TRUE); SendMessage(g_hComboRedirectTarget, WM_SETFONT, (WPARAM)g_hFontNormal, TRUE);
-                    SendMessage(g_hEditRedirectCustom, WM_SETFONT, (WPARAM)g_hFontNormal, TRUE);
-                    SendMessage(g_hListBlocks, WM_SETFONT, (WPARAM)g_hFontEmoji, TRUE); SendMessage(g_hListRedirects, WM_SETFONT, (WPARAM)g_hFontEmoji, TRUE);
-                    SendMessage(g_hListEarned, WM_SETFONT, (WPARAM)g_hFontEmoji, TRUE); SendMessage(g_hListSpent, WM_SETFONT, (WPARAM)g_hFontEmoji, TRUE);
-
-                    for (HWND combo : { g_hComboAppBlock, g_hComboRedirectTrigger, g_hComboRedirectTarget,
-                                        g_hComboPhysical, g_hComboMental, g_hComboWork, g_hComboChores }) {
-                        SetWindowSubclass(combo, ComboWheelProc, 1, 0);
+                    UINode* spend = card(hTitleSpend, hDescSpend);
+                    for (auto pair : { std::make_pair(std::make_pair(g_hComboPhysical, bExecPhys), std::make_pair(g_hComboMental, bExecMent)),
+                                       std::make_pair(std::make_pair(g_hComboWork, bExecWork), std::make_pair(g_hComboChores, bExecChor)) }) {
+                        UINode* r = row(spend, FIELD_H);
+                        add(r, pair.first.first, "flex-grow: 1; height: " + px(FIELD_H) + "; margin-right: 8px;");
+                        add(r, pair.first.second, "width: 76px; height: " + px(FIELD_H) + "; margin-right: 18px;");
+                        add(r, pair.second.first, "flex-grow: 1; height: " + px(FIELD_H) + "; margin-right: 8px;");
+                        add(r, pair.second.second, "width: 76px; height: " + px(FIELD_H) + ";");
                     }
+                    add(spend, g_hLblRecent, "height: 16px; margin-top: 16px;");
+                    UINode* favs = row(spend, 36, " margin-top: 8px;");
+                    add(favs, g_hBtnFav1, "flex-grow: 1; height: 36px; margin-right: 10px;");
+                    add(favs, g_hBtnFav2, "flex-grow: 1; height: 36px; margin-right: 10px;");
+                    add(favs, g_hBtnFav3, "flex-grow: 1; height: 36px;");
+                    fit(spend);
+
+                    UINode* block = card(hTitleBlock, hDescBlock);
+                    UINode* labels = row(block, 18);
+                    add(labels, NULL, "flex-grow: 1; height: 16px; margin-right: 8px;");
+                    add(labels, hLblBypass, "width: 86px; height: 16px; margin-left: 2px; margin-right: 2px;");
+                    add(labels, hBtnHelp, "width: 18px; height: 18px; margin-right: 30px;");
+                    add(labels, NULL, "width: 110px; height: 16px;");
+                    UINode* appRow = row(block, FIELD_H, " margin-top: 6px;");
+                    add(appRow, g_hComboAppBlock, "flex-grow: 1; height: " + px(FIELD_H) + "; margin-right: 8px;");
+                    field(appRow, g_hEditAppTime, "width: 130px; height: " + px(FIELD_H) + "; margin-right: 8px;", false);
+                    add(appRow, bAddApp, "width: 110px; height: " + px(FIELD_H) + ";");
+                    UINode* webRow = row(block, FIELD_H, " margin-top: 10px;");
+                    field(webRow, g_hEditWebBlock, "flex-grow: 1; height: " + px(FIELD_H) + "; margin-right: 8px;", false);
+                    field(webRow, g_hEditWebTime, "width: 130px; height: " + px(FIELD_H) + "; margin-right: 8px;", false);
+                    add(webRow, bAddWeb, "width: 110px; height: " + px(FIELD_H) + ";");
+                    fit(block);
+
+                    UINode* blocks = card(hTitleBlocks, NULL);
+                    field(blocks, g_hListBlocks, "height: 136px; margin-top: 12px;", true);
+                    UINode* removeRow = row(blocks, FIELD_H);
+                    add(removeRow, hHintRemove, "flex-grow: 1; height: 18px; margin-right: 12px;");
+                    add(removeRow, bRemoveBlock, "width: 130px; height: " + px(FIELD_H) + ";");
+                    fit(blocks);
+
+                    UINode* swaps = card(hTitleSwaps, hDescSwaps);
+                    UINode* swapRow = row(swaps, FIELD_H);
+                    add(swapRow, g_hComboRedirectTrigger, "flex-grow: 1; height: " + px(FIELD_H) + "; margin-right: 6px;");
+                    add(swapRow, hArrow, "width: 22px; height: 22px; margin-right: 6px;");
+                    add(swapRow, g_hComboRedirectTarget, "flex-grow: 1; height: " + px(FIELD_H) + "; margin-right: 8px;");
+                    field(swapRow, g_hEditRedirectCustom, "width: 170px; height: " + px(FIELD_H) + "; margin-right: 8px;", false);
+                    add(swapRow, bAddRedirect, "width: 96px; height: " + px(FIELD_H) + ";");
+                    field(swaps, g_hListRedirects, "height: 76px; margin-top: 12px;", true);
+                    fit(swaps);
+
+                    UINode* today = card(hTitleToday, NULL);
+                    UINode* ledgers = add(today, NULL, "height: 172px; flex-direction: row; align-items: stretch; margin-top: 12px;");
+                    UINode* earnedCol = add(ledgers, NULL, "flex-grow: 1; flex-direction: column; margin-right: 14px;");
+                    add(earnedCol, hTitleEarned, "height: 16px; margin-bottom: 6px;");
+                    field(earnedCol, g_hListEarned, "height: 150px;", true);
+                    UINode* spentCol = add(ledgers, NULL, "flex-grow: 1; flex-direction: column;");
+                    add(spentCol, hTitleSpent, "height: 16px; margin-bottom: 6px;");
+                    field(spentCol, g_hListSpent, "height: 150px;", true);
+                    fit(today);
+
+                    UINode* footer = add(g_dashboardLayout, NULL, "height: 30px; flex-direction: row; justify-content: center; align-items: center;");
+                    add(footer, bDevConsole, "width: 170px; height: 28px;");
 
                     // Size the window to fit the layout, but no taller than the work area;
                     // if it's cut short, add room for the scroll bar and let it scroll.
@@ -717,6 +766,37 @@ namespace RHC {
 
                     RefreshBlockListUI();
                     return 0;
+                }
+                case WM_ERASEBKGND:
+                    return 1; // WM_PAINT fills everything
+                case WM_PAINT: {
+                    PAINTSTRUCT ps;
+                    HDC hdcPaint = BeginPaint(hwnd, &ps);
+                    RECT rc; GetClientRect(hwnd, &rc);
+                    {
+                        DoubleBuffer buffer(hdcPaint, &rc);
+                        PaintBackdrop(buffer.getDC(), rc);
+                    }
+                    EndPaint(hwnd, &ps);
+                    return 0;
+                }
+                case WM_PRINTCLIENT: {
+                    // Buttons and combos ask for this to paint behind their rounded corners
+                    RECT rc; GetClientRect(hwnd, &rc);
+                    PaintBackdrop((HDC)wParam, rc);
+                    return 0;
+                }
+                case WM_MEASUREITEM: {
+                    auto* mi = (MEASUREITEMSTRUCT*)lParam;
+                    if (mi->CtlType == ODT_LISTBOX) { mi->itemHeight = Dpi::Scale(30); return TRUE; }
+                    if (FlatCombo::OnMeasureItem(mi, Dpi::Scale(FIELD_H))) return TRUE;
+                    break;
+                }
+                case WM_DRAWITEM: {
+                    auto* di = (DRAWITEMSTRUCT*)lParam;
+                    if (di->CtlType == ODT_LISTBOX) { DrawListRow(di); return TRUE; }
+                    if (FlatCombo::OnDrawItem(di)) return TRUE;
+                    break;
                 }
                 case WM_SIZE: {
                     LayoutDashboard(hwnd);
@@ -749,16 +829,36 @@ namespace RHC {
                     ScrollDashboardTo(hwnd, g_dashScrollY - MulDiv(delta, RHC::UI::Dpi::Scale(60), WHEEL_DELTA));
                     return 0;
                 }
-                case WM_CTLCOLORSTATIC: { HDC hdcStatic = (HDC)wParam; SetTextColor(hdcStatic, RGB(255, 255, 255)); SetBkColor(hdcStatic, RGB(18, 18, 18)); static HBRUSH br = CreateSolidBrush(RGB(18, 18, 18)); return (LRESULT)br; } // made once: a brush per message leaks GDI handles
-                case WM_CTLCOLORLISTBOX: { HDC hdcList = (HDC)wParam; SetTextColor(hdcList, RGB(220, 220, 220)); SetBkColor(hdcList, RGB(30, 30, 32)); static HBRUSH br = CreateSolidBrush(RGB(30, 30, 32)); return (LRESULT)br; }
-                case WM_CTLCOLOREDIT: { HDC hdcEdit = (HDC)wParam; SetTextColor(hdcEdit, RGB(255, 255, 255)); SetBkColor(hdcEdit, RGB(40, 40, 42)); static HBRUSH br = CreateSolidBrush(RGB(40, 40, 42)); return (LRESULT)br; }
+                // Brushes made once: a brush per message leaks GDI handles
+                case WM_CTLCOLORSTATIC: {
+                    // Every label sits on a card; its tag says what colour its text is
+                    static HBRUSH br = CreateSolidBrush(Palette::Card);
+                    HDC hdc = (HDC)wParam;
+                    LONG_PTR tag = GetWindowLongPtrW((HWND)lParam, GWLP_USERDATA);
+                    SetTextColor(hdc, tag == TAG_MUTED ? Palette::Muted : tag == TAG_ACCENT ? Palette::Accent : Palette::Text);
+                    SetBkColor(hdc, Palette::Card);
+                    return (LRESULT)br;
+                }
+                case WM_CTLCOLORLISTBOX:
+                case WM_CTLCOLOREDIT: {
+                    static HBRUSH br = CreateSolidBrush(Palette::Field);
+                    HDC hdc = (HDC)wParam;
+                    SetTextColor(hdc, Palette::Text);
+                    SetBkColor(hdc, Palette::Field);
+                    return (LRESULT)br;
+                }
                 case WM_COMMAND: {
                     int id = LOWORD(wParam);
                     
-                    if (HIWORD(wParam) == CBN_SELCHANGE && (HWND)lParam == g_hComboRedirectTarget) {
-                        int sel = SendMessageW(g_hComboRedirectTarget, CB_GETCURSEL, 0, 0);
-                        if (sel == curRedirectTargets.size() - 1) ShowWindow(g_hEditRedirectCustom, SW_SHOW);
-                        else ShowWindow(g_hEditRedirectCustom, SW_HIDE);
+                    switch (HIWORD(wParam)) {
+                        case EN_SETFOCUS: case LBN_SETFOCUS: SetFieldFocus(hwnd, (HWND)lParam, true); break;
+                        case EN_KILLFOCUS: case LBN_KILLFOCUS: SetFieldFocus(hwnd, (HWND)lParam, false); break;
+                    }
+                    if (lParam && HIWORD(wParam) >= CBN_SELCHANGE && HIWORD(wParam) <= CBN_SELENDCANCEL) {
+                        // A combo's face shows its selection and focus: redraw it after either changes
+                        wchar_t cls[16] = {0};
+                        GetClassNameW((HWND)lParam, cls, 16);
+                        if (lstrcmpiW(cls, L"COMBOBOX") == 0) InvalidateRect((HWND)lParam, NULL, FALSE);
                     }
 
                     if (id == ID_BTN_DEV_CONSOLE) {
@@ -788,14 +888,20 @@ namespace RHC {
                     if (id == ID_BTN_ADD_REDIRECT) {
                         int trigIdx = SendMessageW(g_hComboRedirectTrigger, CB_GETCURSEL, 0, 0);
                         int targIdx = SendMessageW(g_hComboRedirectTarget, CB_GETCURSEL, 0, 0);
-                        if (trigIdx > 0 && targIdx > 0) {
+                        // A URL or app typed in the box wins over the list
+                        wchar_t buf[256] = {0}; GetWindowTextW(g_hEditRedirectCustom, buf, 256);
+                        std::string custom = RHC::Utils::wstring_to_utf8(buf);
+                        custom.erase(0, std::min(custom.size(), custom.find_first_not_of(" 	")));
+                        while (!custom.empty() && (custom.back() == ' ' || custom.back() == '	')) custom.pop_back();
+                        if (trigIdx <= 0) {
+                            CustomModal::Show(hwnd, L"Pick a block", L"Choose which block this swap is for first.");
+                        } else if (custom.empty() && targIdx <= 0) {
+                            CustomModal::Show(hwnd, L"Pick a destination", L"Choose where to go instead, or type your own URL or app.");
+                        } else {
                             std::string trig = curRedirectTriggers[trigIdx];
-                            std::string targ = curRedirectTargets[targIdx];
-                            if (targ == "CUSTOM") {
-                                wchar_t buf[256]; GetWindowTextW(g_hEditRedirectCustom, buf, 256);
-                                targ = RHC::Utils::wstring_to_utf8(buf);
-                            }
-                            if (!targ.empty()) {
+                            std::string targ = !custom.empty() ? custom : curRedirectTargets[targIdx];
+                            SetWindowTextW(g_hEditRedirectCustom, L"");
+                            {
                                 RHC::DatabaseManager db("rhc_state.db");
                                 std::string cur = db.getString("REDIRECTS", "");
                                 std::string newEntry = trig + "|" + targ;
@@ -808,19 +914,10 @@ namespace RHC {
                     if (id == ID_BTN_REMOVE_BLOCK) {
                         int sel = SendMessageW(g_hListBlocks, LB_GETCURSEL, 0, 0);
                         if (sel == LB_ERR) {
-                            CustomModal::Show(hwnd, L"Select Block", L"Please select a block item from the list box first.");
-                        } else {
-                            wchar_t buf[256];
-                            SendMessageW(g_hListBlocks, LB_GETTEXT, sel, (LPARAM)buf);
-                            std::wstring line = buf;
-                            if (line.length() > 2) line = line.substr(2); // Strip icon prefix
-                            size_t pipe = line.find(L" |");
-                            if (pipe != std::wstring::npos) line = line.substr(0, pipe);
-                            size_t bracket = line.find(L" [");
-                            if (bracket != std::wstring::npos) line = line.substr(0, bracket);
-                            while(!line.empty() && line.back() == ' ') line.pop_back();
-
-                            std::string target = RHC::Utils::wstring_to_utf8(line);
+                            CustomModal::Show(hwnd, L"Select a block", L"Pick the block you want to remove from the list first.");
+                        } else if (sel >= 0 && sel < (int)g_blockTargets.size()) {
+                            std::string target = g_blockTargets[sel];
+                            std::wstring line = RHC::Utils::utf8_to_wstring(target);
                             RHC::DatabaseManager db("rhc_state.db");
                             std::string pending = db.getString("PENDING_DELETIONS", "");
                             long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -929,6 +1026,7 @@ namespace RHC {
                         delete g_dashboardLayout;
                         g_dashboardLayout = nullptr;
                     }
+                    g_fieldOf.clear();
                     return 0;
                 }
             }

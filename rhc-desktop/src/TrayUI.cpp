@@ -8,16 +8,80 @@
 #include <shellapi.h>
 #include <chrono>
 #include "ui/Dpi.h"
+#include "ui/DoubleBuffer.h"
+#include <gdiplus.h>
+#include <algorithm>
 using RHC::UI::Dpi;
 
-namespace RHC {
-    namespace CloakEngine { void EngageDeadMansSwitch(); }
-}
+#include "../cloak/SafeModeCloak.h"
 
 namespace RHC {
     namespace TrayUI {
         HWND hBtnSleep = NULL;
         HWND hBtnShutDown = NULL;
+
+        // The Red Wall: a red gradient with the headline, and what set it off in a pill under it.
+        // At Nightfall it's night blue and says to go to sleep, over the Sleep / Shut Down buttons.
+        static void PaintWall(HDC hdc, const RECT& rect, bool withText) {
+            bool isNightfall = (g_RedWallReason.find(L"Nightfall") != std::wstring::npos);
+            int w = rect.right - rect.left, h = rect.bottom - rect.top;
+
+            Gdiplus::Graphics g(hdc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            Gdiplus::Color top = isNightfall ? Gdiplus::Color(255, 17, 24, 39) : Gdiplus::Color(255, 200, 38, 38);
+            Gdiplus::Color bottom = isNightfall ? Gdiplus::Color(255, 3, 7, 18) : Gdiplus::Color(255, 127, 22, 22);
+            // One pixel larger than the window: GDI+ wraps the gradient at the brush edge
+            Gdiplus::LinearGradientBrush bg(Gdiplus::Rect(rect.left, rect.top - 1, w, h + 2), top, bottom, Gdiplus::LinearGradientModeVertical);
+            g.FillRectangle(&bg, rect.left, rect.top, w, h);
+            if (!withText) return;
+
+            static HFONT fontIcon = CreateFontW(Dpi::Scale(56), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI Emoji");
+            static HFONT fontHead = CreateFontW(Dpi::Scale(44), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+            static HFONT fontPill = CreateFontW(Dpi::Scale(18), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+            static HFONT fontNote = CreateFontW(Dpi::Scale(15), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI");
+
+            int cy = rect.top + h / 2;
+            SetBkMode(hdc, TRANSPARENT);
+            HGDIOBJ oldFont = SelectObject(hdc, fontIcon);
+
+            RECT r = { rect.left, cy - Dpi::Scale(150), rect.right, cy - Dpi::Scale(70) };
+            SetTextColor(hdc, RGB(255, 255, 255));
+            DrawTextW(hdc, isNightfall ? L"\U0001F319" : L"\U0001F6E1", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            SelectObject(hdc, fontHead);
+            r = { rect.left, cy - Dpi::Scale(64), rect.right, cy };
+            DrawTextW(hdc, isNightfall ? L"Nightfall" : L"Momentum protected", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+            std::wstring pill = isNightfall ? L"Go to sleep. Or power off." : g_RedWallReason;
+            if (!pill.empty()) {
+                SelectObject(hdc, fontPill);
+                RECT measure = { 0, 0, 0, 0 };
+                DrawTextW(hdc, pill.c_str(), -1, &measure, DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX);
+                int pw = std::min<int>(measure.right + Dpi::Scale(40), w - Dpi::Scale(40));
+                int ph = Dpi::Scale(40);
+                Gdiplus::REAL px = (Gdiplus::REAL)(rect.left + (w - pw) / 2), py = (Gdiplus::REAL)(cy + Dpi::Scale(18));
+                Gdiplus::REAL d = (Gdiplus::REAL)ph;
+                Gdiplus::GraphicsPath path;
+                path.AddArc(px, py, d, d, 90, 180);
+                path.AddArc(px + pw - d, py, d, d, 270, 180);
+                path.CloseFigure();
+                Gdiplus::SolidBrush fill(Gdiplus::Color(70, 0, 0, 0));
+                g.FillPath(&fill, &path);
+                Gdiplus::Pen edge(Gdiplus::Color(60, 255, 255, 255), 1.0f);
+                g.DrawPath(&edge, &path);
+                RECT pr = { (LONG)px + Dpi::Scale(20), (LONG)py, (LONG)px + pw - Dpi::Scale(20), (LONG)py + ph };
+                DrawTextW(hdc, pill.c_str(), -1, &pr, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+            }
+
+            if (!isNightfall) {
+                SelectObject(hdc, fontNote);
+                SetTextColor(hdc, RGB(254, 202, 202));
+                r = { rect.left, cy + Dpi::Scale(74), rect.right, cy + Dpi::Scale(104) };
+                DrawTextW(hdc, L"Hold the line. This screen closes by itself in a moment.", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
+            SelectObject(hdc, oldFont);
+        }
 
         LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
             switch (uMsg) {
@@ -125,60 +189,35 @@ namespace RHC {
                     }
                     return 0;
                 }
+                case WM_ERASEBKGND:
+                    return 1; // WM_PAINT fills everything
                 case WM_PRINTCLIENT: {
                     // SmoothButton asks for this to paint behind its rounded corners
-                    static HBRUSH brNight = CreateSolidBrush(RGB(10, 10, 12));
-                    static HBRUSH brRed = CreateSolidBrush(RGB(220, 50, 40));
                     RECT rect; GetClientRect(hwnd, &rect);
-                    bool isNightfall = (g_RedWallReason.find(L"Nightfall") != std::wstring::npos);
-                    FillRect((HDC)wParam, &rect, isNightfall ? brNight : brRed);
+                    PaintWall((HDC)wParam, rect, false);
                     return 0;
                 }
                 case WM_PAINT: {
                     PAINTSTRUCT ps;
-                    HDC hdc = BeginPaint(hwnd, &ps);
+                    HDC hdcPaint = BeginPaint(hwnd, &ps);
                     RECT rect;
                     GetClientRect(hwnd, &rect);
-
-                    bool isNightfall = (g_RedWallReason.find(L"Nightfall") != std::wstring::npos);
-
-                    // Same fill as WM_PRINTCLIENT; made once, a brush per paint leaks GDI handles
-                    SendMessageW(hwnd, WM_PRINTCLIENT, (WPARAM)hdc, PRF_CLIENT);
-                    SetTextColor(hdc, isNightfall ? RGB(200, 200, 200) : RGB(255, 255, 255));
-                    
-                    SetBkMode(hdc, TRANSPARENT); 
-                    
-                    HFONT hFontBig = CreateFontW(Dpi::Scale(48), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI Emoji"); 
-                    HFONT hFontSmall = CreateFontW(Dpi::Scale(24), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Segoe UI"); 
-                    
-                    HGDIOBJ hOldFont = SelectObject(hdc, hFontBig);
-
-                    if (isNightfall) {
-                        DrawTextW(hdc, L"🌙 NIGHTFALL ACTIVE 🌙", -1, &rect, DT_CENTER | DT_SINGLELINE | DT_VCENTER); 
-                        
-                        int midX = rect.right / 2;
-                        SetWindowPos(hBtnSleep, NULL, midX - Dpi::Scale(160), rect.bottom - Dpi::Scale(100), Dpi::Scale(150), Dpi::Scale(40), SWP_NOZORDER);
-                        SetWindowPos(hBtnShutDown, NULL, midX + Dpi::Scale(10), rect.bottom - Dpi::Scale(100), Dpi::Scale(150), Dpi::Scale(40), SWP_NOZORDER);
-                        ShowWindow(hBtnSleep, SW_SHOW);
-                        ShowWindow(hBtnShutDown, SW_SHOW);
-                    } else {
-                        DrawTextW(hdc, L"⚠️ MOMENTUM PROTECTED ⚠️", -1, &rect, DT_CENTER | DT_SINGLELINE | DT_VCENTER); 
-                        ShowWindow(hBtnSleep, SW_HIDE);
-                        ShowWindow(hBtnShutDown, SW_HIDE);
+                    {
+                        RHC::UI::DoubleBuffer buffer(hdcPaint, &rect);
+                        PaintWall(buffer.getDC(), rect, true);
                     }
 
-                    if (!g_RedWallReason.empty()) { 
-                        SelectObject(hdc, hFontSmall); 
-                        rect.top += Dpi::Scale(100); 
-                        std::wstring msg = (isNightfall ? L"Go to sleep. Or power off." : L"Triggered by: " + g_RedWallReason); 
-                        DrawTextW(hdc, msg.c_str(), -1, &rect, DT_CENTER | DT_WORDBREAK); 
-                    } 
-                    
-                    SelectObject(hdc, hOldFont); // a font still selected into a DC can't be deleted
-                    DeleteObject(hFontBig);
-                    DeleteObject(hFontSmall); 
-                    EndPaint(hwnd, &ps); 
-                    return 0; 
+                    bool isNightfall = (g_RedWallReason.find(L"Nightfall") != std::wstring::npos);
+                    if (isNightfall) {
+                        int midX = rect.right / 2;
+                        int top = rect.bottom / 2 + Dpi::Scale(110);
+                        SetWindowPos(hBtnSleep, NULL, midX - Dpi::Scale(160), top, Dpi::Scale(150), Dpi::Scale(40), SWP_NOZORDER);
+                        SetWindowPos(hBtnShutDown, NULL, midX + Dpi::Scale(10), top, Dpi::Scale(150), Dpi::Scale(40), SWP_NOZORDER);
+                    }
+                    ShowWindow(hBtnSleep, isNightfall ? SW_SHOW : SW_HIDE);
+                    ShowWindow(hBtnShutDown, isNightfall ? SW_SHOW : SW_HIDE);
+                    EndPaint(hwnd, &ps);
+                    return 0;
                 }
                 case WM_CLOSE: 
                     ShowWindow(hwnd, SW_HIDE); 

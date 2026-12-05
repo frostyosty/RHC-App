@@ -15,6 +15,17 @@
 #include <iostream>
 
 namespace RHC {
+    // The taskbar, its tray overflow and the desktop. Their text is other windows' titles
+    static bool IsShellWindow(HWND hwnd) {
+        wchar_t cls[64] = {0};
+        GetClassNameW(hwnd, cls, 64);
+        for (const wchar_t* shell : { L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"NotifyIconOverflowWindow",
+                                      L"TopLevelWindowForOverflowXamlIsland", L"Progman", L"WorkerW" }) {
+            if (lstrcmpiW(cls, shell) == 0) return true;
+        }
+        return false;
+    }
+
     std::string getRedirect(const std::string& trigger) {
         RHC::DatabaseManager db("rhc_state.db");
         std::string redirects = db.getString("REDIRECTS", "");
@@ -41,8 +52,10 @@ namespace RHC {
         RHC::DatabaseManager db("rhc_state.db");
         // The foreground window's text is read again when the window or its title changes, and otherwise
         // every 5 s: reading it asks the app for every element on screen, so once a second was costly
-        HWND lastScanHwnd = NULL; std::wstring lastScanTitle; std::string lastScannedText;
+        HWND lastScanHwnd = NULL; std::wstring lastScanTitle; RHC::UIAScanner::Scan lastScan;
         auto lastScanAt = std::chrono::steady_clock::now();
+        // The page's address, from the last scan when the address bar wasn't being typed in
+        HWND settledHwnd = NULL; std::wstring settledTitle; std::string settledUrl;
         while (true) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1000));
             
@@ -76,14 +89,17 @@ namespace RHC {
             } else { RHC::NightfallUI::UpdateOverlay(0, 0); }
 
             HWND hwnd = GetForegroundWindow();
-            if (!hwnd || hwnd == g_hMainWindow || hwnd == g_hDashboardWindow ||
-                hwnd == RHC::SystemOverride::GetWindowHandle() ||
-                hwnd == RHC::NightfallUI::GetWindowHandle()) continue;
+            if (!hwnd) continue;
+            // Never scan our own windows (the dashboard, its pop-ups and drop-down lists, the
+            // Red Wall) or the taskbar and desktop: they show other windows' titles and the
+            // blocklist itself, so they'd block you from the app you use to manage blocks
+            DWORD pid = 0; GetWindowThreadProcessId(hwnd, &pid);
+            if (pid == GetCurrentProcessId() || IsShellWindow(hwnd)) continue;
 
             wchar_t title[512]; GetWindowTextW(hwnd, title, sizeof(title)/sizeof(wchar_t));
             std::wstring wtitle(title);
 
-            DWORD pid; GetWindowThreadProcessId(hwnd, &pid); HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_TERMINATE, FALSE, pid);
+            HANDLE hProcess = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_TERMINATE, FALSE, pid);
             bool isAppBlocked = false; std::wstring blockedExeName = L""; std::string u8Exe = "";
 
             if (hProcess) {
@@ -114,30 +130,37 @@ namespace RHC {
 
             auto scanNow = std::chrono::steady_clock::now();
             if (hwnd != lastScanHwnd || wtitle != lastScanTitle || scanNow - lastScanAt >= std::chrono::seconds(5)) {
-                lastScannedText = RHC::UIAScanner::ScanForeground();
+                lastScan = RHC::UIAScanner::ScanWindow(hwnd);
                 lastScanHwnd = hwnd; lastScanTitle = wtitle; lastScanAt = scanNow;
             }
-            const std::string& scannedText = lastScannedText;
+            const std::string& scannedText = lastScan.text;
+            // While you type in the address bar it holds your typing or the browser's guess at
+            // it (type "y" and it fills in youtube.com), not the page you're on, so the page
+            // keeps the address it had before you clicked in. A new tab has a new title and
+            // starts with none
+            if (!lastScan.addressFocused) { settledHwnd = hwnd; settledTitle = wtitle; settledUrl = lastScan.url; }
+            const std::string pageUrl = (hwnd == settledHwnd && wtitle == settledTitle) ? settledUrl : "";
+            std::string host = RHC::ShieldRuleEngine::hostOf(pageUrl);
             if (g_DebugMode) {
                 std::cout << "\n[SCAN] Active App: " << u8Exe << std::endl;
                 std::cout << "[SCAN] Window Title: " << RHC::Utils::wstring_to_utf8(wtitle) << std::endl;
+                std::cout << "[SCAN] Address Bar: " << lastScan.addressText << (lastScan.addressFocused ? " (typing)" : "") << " (site: " << (host.empty() ? "none" : host) << ")" << std::endl;
                 std::cout << "[SCAN] Extracted Text: " << scannedText.substr(0, 300) << "..." << std::endl;
             }
 
-            // ✅ NEW: Evaluate Web Blocklist directly against UIA Text to catch .io and subdomains!
-            std::string lowerScannedText = RHC::StringUtils::toLower(scannedText);
+            // Blocked sites go by the site in the address bar, not by text on the page: a search
+            // for anything turns up YouTube links, and a shop's footer links to its YouTube
+            // channel, and neither is you on YouTube. Windows with no address bar aren't checked
+            // here; the hosts file still blocks the domain for every app.
             bool isWebBlocked = false;
             std::string blockedWebDomain = "";
             for (auto& blocked : RHC::StringUtils::split(db.getString("BLOCKLIST_WEB", ""), ',')) {
                 auto parts = RHC::StringUtils::split(blocked, '|');
-                if (!parts.empty()) {
+                if (!parts.empty() && RHC::ShieldRuleEngine::hostMatchesDomain(host, parts[0])) {
+                    if (parts.size() >= 4 && parts[3] != "None" && RHC::Utils::IsTimeAllowed(parts[3])) continue;
                     std::string domain = RHC::StringUtils::toLower(parts[0]);
                     if (domain.find("www.") == 0) domain = domain.substr(4);
-                    if (lowerScannedText.find(domain) != std::string::npos) {
-                        isWebBlocked = true;
-                        if (parts.size() >= 4 && parts[3] != "None" && RHC::Utils::IsTimeAllowed(parts[3])) isWebBlocked = false;
-                        if (isWebBlocked) { blockedWebDomain = domain; break; }
-                    }
+                    isWebBlocked = true; blockedWebDomain = domain; break;
                 }
             }
 
@@ -151,7 +174,16 @@ namespace RHC {
                 SetTimer(g_hMainWindow, 1, 3000, NULL); continue; 
             }
 
-            RHC::ShieldResult result = ruleEngine.evaluateScreenText(scannedText, db);
+            RHC::ShieldResult result = { RHC::ShieldAction::ALLOW, "" };
+            // A search or address that is itself explicit ("porn" typed in, pornhub.com) blocks
+            // before the page has even loaded, as on Android
+            if (ruleEngine.isExplicitAddress(lastScan.addressText)) {
+                result = { RHC::ShieldAction::BLOCK_CONTENT, "Explicit search: " + lastScan.addressText.substr(0, 60) };
+            } else if (ruleEngine.isExplicitAddress(pageUrl)) {
+                result = { RHC::ShieldAction::BLOCK_CONTENT, "Explicit site: " + (host.empty() ? pageUrl.substr(0, 60) : host) };
+            } else {
+                result = ruleEngine.evaluateScreenText(scannedText, db, host, RHC::Utils::wstring_to_utf8(wtitle));
+            }
             if (result.action == RHC::ShieldAction::BLOCK_CONTENT) {
                 RHC::Utils::InjectEvadeAction();
                 std::string redirectTarget = getRedirect(result.reason);

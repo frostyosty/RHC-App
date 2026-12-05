@@ -8,6 +8,9 @@
 #ifndef EM_SETCUEBANNER
 #define EM_SETCUEBANNER 0x1501
 #endif
+#ifndef CB_SETCUEBANNER
+#define CB_SETCUEBANNER 0x1703
+#endif
 
 // --- SHARED WINDOW HANDLES ---
 extern HWND g_hMainWindow;
@@ -36,6 +39,7 @@ extern NOTIFYICONDATAW nid;
 extern std::wstring g_RedWallReason;
 extern HFONT g_hFontTitle, g_hFontNormal, g_hFontEmoji, g_hFontSmall, g_hFontGiant;
 extern bool g_DebugMode;
+extern bool g_PreviewMode; // --preview: drawing sample windows, so nothing goes online
 extern bool g_SystemIsSleeping;
 
 struct TaskItem { 

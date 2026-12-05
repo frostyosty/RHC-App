@@ -52,6 +52,10 @@ More docs, read only when the work calls for them:
   **Running it commits and pushes everything and publishes a release, so don't
   run it unless asked.**
 - Desktop only: `bash rhc-desktop/build.sh` (run from the repo root; it `cd`s to `/workspaces/RHC-App`).
+- See the desktop UI on Windows without installing it: `rhc-desktop\preview\preview.bat`
+  builds with Visual Studio Build Tools and runs `rhc_desktop.exe --preview <folder>`, which
+  draws the dashboard, Red Wall and Nightfall with sample data into PNGs and exits (no
+  install, no blocking, throwaway database in `%TEMP%`). Check UI changes with it.
 - One Android flavor: `cd rhc-android && ./gradlew assemble<Flavor>Release`,
   e.g. `assembleGamersMaleNetbeastsRelease`. Faster check without signing:
   `./gradlew compileGamersMaleNetbeastsReleaseKotlin`.
