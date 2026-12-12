@@ -28,6 +28,7 @@
 #include "CrashReporter.h"
 #include "NightfallUI.h"
 #include "TaskSchedulerSetup.h"
+#include "BlockPauses.h"
 #include "ui/Dpi.h"
 #include "ui/Palette.h"
 
@@ -161,6 +162,8 @@ static int RunPreview(HINSTANCE hInstance, std::wstring outDir) {
         db.putString("BLOCKLIST_WEB", "youtube.com|Nov 18|12|None,reddit.com|Nov 18|4|None");
         db.putString("PENDING_DELETIONS", "discord.exe|" + std::to_string(now + 50LL * 3600000LL));
         db.putString("REDIRECTS", "youtube.com|https://freecodecamp.org");
+        db.putString("BLOCK_PAUSES", "steam.exe|" + std::to_string(now + 30LL * 3600000LL) + "|" + std::to_string(now + 33LL * 3600000LL) +
+                                     ",steam.exe|" + std::to_string(now + 54LL * 3600000LL) + "|" + std::to_string(now + 56LL * 3600000LL));
         db.putString("MOMENTUM_EARNED_TODAY", "youtube.com|18|" + t + ",steam.exe|14|" + t);
         db.putString("MOMENTUM_SPENT_TODAY", "Go for a Run (30m)|30|" + t);
         db.putInt("SLEEP_MOMENTUM_BONUS", 45);
@@ -219,6 +222,14 @@ static int RunPreview(HINSTANCE hInstance, std::wstring outDir) {
         SaveWindowPng(overrideWnd, outDir + L"\\override_ready.png");
     }
 
+    // Booking a pause for one block, with two already booked
+    RHC::BlockPauses::Initialize(hInstance);
+    HWND pauseWnd = RHC::BlockPauses::GetWindowHandle();
+    RHC::BlockPauses::Show("steam.exe");
+    PumpFor(400);
+    SaveWindowPng(pauseWnd, outDir + L"\\block_pause.png");
+    DestroyWindow(pauseWnd);
+
     DestroyWindow(overrideWnd);
     DestroyWindow(nightfall);
     DestroyWindow(g_hMainWindow);
@@ -231,11 +242,15 @@ static int RunPreview(HINSTANCE hInstance, std::wstring outDir) {
 // APPLICATION ENTRY POINT
 // ==========================================
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
+    // --open: you opened it yourself (the Start menu and desktop shortcuts pass it), so show the
+    // dashboard. The Run key, the scheduled task and the service start it without, in the tray
+    bool openDashboard = false;
     {
         int argc = 0;
         LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
         if (argv) {
             for (int i = 1; i < argc; i++) {
+                if (wcscmp(argv[i], L"--open") == 0) openDashboard = true;
                 if (wcscmp(argv[i], L"--preview") == 0) {
                     std::wstring out = (i + 1 < argc) ? argv[i + 1] : L".";
                     LocalFree(argv);
@@ -258,8 +273,15 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     // windows. If one is already up, surface it and exit.
     CreateMutexW(NULL, FALSE, L"Global\\RHCMomentumShieldSingleton");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        // The running one checks its tray icon is still there, and with --open shows the dashboard
+        // (opening the app is how you reach it when the icon has gone missing). Restoring its
+        // window, as this used to, showed the Red Wall
         HWND existing = FindWindowW(L"RHC_Native_UI", NULL);
-        if (existing) { ShowWindow(existing, SW_RESTORE); SetForegroundWindow(existing); }
+        if (existing) {
+            DWORD pid = 0; GetWindowThreadProcessId(existing, &pid);
+            if (openDashboard) AllowSetForegroundWindow(pid);
+            PostMessageW(existing, WM_RHC_SHOW_DASHBOARD, openDashboard ? 1 : 0, 0);
+        }
         return 0;
     }
 
@@ -278,12 +300,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     RegisterWindowClasses(hInstance);
     CreateMainWindows(hInstance);
 
-    RHC::SystemOverride::Initialize(hInstance); RHC::NightfallUI::Initialize(hInstance);
+    RHC::SystemOverride::Initialize(hInstance); RHC::NightfallUI::Initialize(hInstance); RHC::BlockPauses::Initialize(hInstance);
 
-    nid.cbSize = sizeof(NOTIFYICONDATAW); nid.hWnd = g_hMainWindow; nid.uID = 1001; 
-    nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; nid.uCallbackMessage = WM_TRAYICON; 
-    nid.hIcon = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_APPICON)); wcscpy(nid.szTip, L"RHC Momentum Shield"); 
-    Shell_NotifyIconW(NIM_ADD, &nid);
+    RHC::TrayUI::InstallTrayIcon(hInstance);
 
     { 
         RHC::DatabaseManager db("rhc_state.db"); 
@@ -306,7 +325,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
             fwi.dwTimeout = 0;
             FlashWindowEx(&fwi);
             RHC::UI::CustomModal::Show(g_hDashboardWindow, L"Momentum Core Initialized", L"Welcome to the Momentum Core.");
-        } 
+        } else if (openDashboard) {
+            PostMessageW(g_hMainWindow, WM_RHC_SHOW_DASHBOARD, 1, 0);
+        }
     }
 
     std::thread guardian(RHC::GuardianThread); guardian.detach();

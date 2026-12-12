@@ -20,6 +20,51 @@ namespace RHC {
         HWND hBtnSleep = NULL;
         HWND hBtnShutDown = NULL;
 
+        // Timer 1 hides the Red Wall; timer 2 looks after the tray icon
+        static const UINT_PTR TRAY_TIMER = 2;
+        // Explorer broadcasts this when it (and so the taskbar) starts again, and every icon in
+        // the tray has to be added again
+        static UINT g_taskbarCreated = 0;
+        static bool g_iconShown = false;
+
+        // Adds the icon, or confirms it's still there. False when there's no taskbar to put it in yet
+        static bool EnsureTrayIcon() {
+            if (g_iconShown && Shell_NotifyIconW(NIM_MODIFY, &nid)) return true;
+            // Not there (never added, or Explorer restarted and lost it): drop any half-gone copy and add it
+            Shell_NotifyIconW(NIM_DELETE, &nid);
+            g_iconShown = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
+            return g_iconShown;
+        }
+
+        // Every 3 s until the icon is in, then every 30 s to put it back if it went missing
+        static void ScheduleTrayCheck() {
+            SetTimer(nid.hWnd, TRAY_TIMER, g_iconShown ? 30000 : 3000, NULL);
+        }
+
+        void InstallTrayIcon(HINSTANCE hInstance) {
+            nid.cbSize = sizeof(NOTIFYICONDATAW); nid.hWnd = g_hMainWindow; nid.uID = 1001;
+            nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; nid.uCallbackMessage = WM_TRAYICON;
+            nid.hIcon = LoadIcon(hInstance, MAKEINTRESOURCE(IDI_APPICON)); wcscpy(nid.szTip, L"RHC Momentum Shield");
+
+            g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+            // The app runs elevated and Explorer doesn't, so Windows drops Explorer's broadcast
+            // unless this window lets it in. Looked up at run time: mingw's headers only declare it
+            // when built for Windows 7 and later
+            typedef BOOL (WINAPI *FilterFn)(HWND, UINT, DWORD, void*);
+            if (auto allow = (FilterFn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "ChangeWindowMessageFilterEx")) {
+                allow(g_hMainWindow, g_taskbarCreated, 1 /* MSGFLT_ALLOW */, NULL);
+            }
+
+            EnsureTrayIcon();
+            ScheduleTrayCheck();
+        }
+
+        static void ShowDashboard() {
+            RHC::DashboardUI::UpdateDashboardText();
+            ShowWindow(g_hDashboardWindow, SW_RESTORE);
+            SetForegroundWindow(g_hDashboardWindow);
+        }
+
         // The Red Wall: a red gradient with the headline, and what set it off in a pill under it.
         // At Nightfall it's night blue and says to go to sleep, over the Sleep / Shut Down buttons.
         static void PaintWall(HDC hdc, const RECT& rect, bool withText) {
@@ -84,7 +129,18 @@ namespace RHC {
         }
 
         LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+            if (g_taskbarCreated != 0 && uMsg == g_taskbarCreated) {
+                g_iconShown = false;
+                EnsureTrayIcon();
+                ScheduleTrayCheck();
+                return 0;
+            }
             switch (uMsg) {
+                case WM_RHC_SHOW_DASHBOARD:
+                    EnsureTrayIcon();
+                    ScheduleTrayCheck();
+                    if (wParam == 1) ShowDashboard();
+                    return 0;
                 case WM_CREATE: {
                     hBtnSleep = CreateWindowExW(0, L"BUTTON", L"Sleep PC", WS_CHILD, 0, 0, Dpi::Scale(150), Dpi::Scale(40), hwnd, (HMENU)(UINT_PTR)ID_BTN_NIGHT_SLEEP, NULL, NULL);
                     hBtnShutDown = CreateWindowExW(0, L"BUTTON", L"Shut Down", WS_CHILD, 0, 0, Dpi::Scale(150), Dpi::Scale(40), hwnd, (HMENU)(UINT_PTR)ID_BTN_NIGHT_SHUTDOWN, NULL, NULL);
@@ -100,6 +156,11 @@ namespace RHC {
                         KillTimer(hwnd, 1); 
                         ShowWindow(hwnd, SW_HIDE); 
                     } 
+                    if (wParam == TRAY_TIMER) {
+                        bool wasShown = g_iconShown;
+                        EnsureTrayIcon();
+                        if (g_iconShown != wasShown) ScheduleTrayCheck();
+                    }
                     return 0;
                 case WM_POWERBROADCAST:
                     if (wParam == PBT_APMSUSPEND) {
@@ -110,9 +171,7 @@ namespace RHC {
                     return TRUE;
                 case WM_TRAYICON:
                     if (lParam == WM_LBUTTONDBLCLK) { 
-                        RHC::DashboardUI::UpdateDashboardText(); 
-                        ShowWindow(g_hDashboardWindow, SW_RESTORE); 
-                        SetForegroundWindow(g_hDashboardWindow); 
+                        ShowDashboard();
                     } 
                     else if (lParam == WM_RBUTTONUP) { 
                         POINT pt; GetCursorPos(&pt); 
@@ -147,7 +206,7 @@ namespace RHC {
                     return 0;
                 case WM_COMMAND: {
                     int id = LOWORD(wParam);
-                    if (id == ID_TRAY_OPEN) { RHC::DashboardUI::UpdateDashboardText(); ShowWindow(g_hDashboardWindow, SW_RESTORE); SetForegroundWindow(g_hDashboardWindow); }
+                    if (id == ID_TRAY_OPEN) ShowDashboard();
 
                     if (id == ID_TRAY_EXIT) { 
                         RHC::DatabaseManager db("rhc_state.db");

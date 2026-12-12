@@ -45,6 +45,7 @@ for src in \
     rhc-desktop/src/SystemOverride.cpp \
     rhc-desktop/src/TaskSchedulerSetup.cpp \
     rhc-desktop/src/NightfallUI.cpp \
+    rhc-desktop/src/BlockPauses.cpp \
     rhc-desktop/src/CrashReporter.cpp \
     rhc-desktop/src/UIAScanner.cpp \
     rhc-desktop/src/HostsBlocker.cpp \

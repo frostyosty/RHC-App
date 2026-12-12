@@ -95,8 +95,9 @@ Section "Install"
     File "rhc_icon.ico"
 
     ; 4. Create Shortcuts
-    CreateShortcut "$SMPROGRAMS\${APPNAME}.lnk" "$INSTDIR\${APPEXE}" "" "$INSTDIR\rhc_icon.ico"
-    CreateShortcut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\${APPEXE}" "" "$INSTDIR\rhc_icon.ico"
+    ; --open shows the dashboard (and finds it when the tray icon is hidden)
+    CreateShortcut "$SMPROGRAMS\${APPNAME}.lnk" "$INSTDIR\${APPEXE}" "--open" "$INSTDIR\rhc_icon.ico"
+    CreateShortcut "$DESKTOP\${APPNAME}.lnk" "$INSTDIR\${APPEXE}" "--open" "$INSTDIR\rhc_icon.ico"
 
     ; 5. Add to Windows Add/Remove Programs
     WriteRegStr HKLM "${UNINSTKEY}" "DisplayName" "${APPNAME}"

@@ -15,6 +15,7 @@
 #include "ui/FlatCombo.h"
 #include "ui/Renderer.h"
 #include "ui/DoubleBuffer.h"
+#include "BlockPauses.h"
 
 #include <windows.h>
 #include <algorithm>
@@ -34,6 +35,7 @@
 #define ID_BTN_BYPASS_HELP 3005
 #define ID_BTN_REMOVE_BLOCK 3006
 #define ID_LIST_REDIRECTS 3007
+#define ID_BTN_PAUSE_BLOCK 3008
 
 // What colour a static's text is, kept in its GWLP_USERDATA
 #define TAG_TEXT 0
@@ -210,6 +212,7 @@ namespace RHC {
                 auto parts = RHC::StringUtils::split(entry, '|');
                 if (!parts.empty() && !parts[0].empty()) {
                     if (parts.size() >= 4 && parts[3] != "None" && RHC::Utils::IsTimeAllowed(parts[3])) continue;
+                    if (RHC::BlockPauses::IsPaused(db, parts[0])) continue;
                     domains.push_back(parts[0]);
                 }
             }
@@ -307,14 +310,16 @@ namespace RHC {
             long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 
             g_blockTargets.clear();
-            auto parseAndAdd =[pendingDeletions, now](const std::string& str, const std::string& kind) {
+            auto parseAndAdd =[pendingDeletions, now, &db](const std::string& str, const std::string& kind) {
                 for (const auto& entry : RHC::StringUtils::split(str, ',')) {
                     if (!entry.empty()) {
                         auto parts = RHC::StringUtils::split(entry, '|');
-                        // "steam.exe<tab>App · defeated 3× · free 18:00-19:00 · removing in 49h 59m"
+                        // "steam.exe<tab>App · defeated 3× · free 18:00-19:00 · pause Sat 20 Dec 7:00 pm · removing in 49h 59m"
                         std::string disp = parts[0] + "\t" + kind;
                         if (parts.size() >= 3) disp += " \xC2\xB7 defeated " + parts[2] + "\xC3\x97";
                         if (parts.size() >= 4 && !parts[3].empty() && parts[3] != "None") disp += " \xC2\xB7 free " + parts[3];
+                        std::string pause = RHC::BlockPauses::Summary(db, parts[0]);
+                        if (!pause.empty()) disp += " \xC2\xB7 " + pause;
 
                         // Parse remaining scheduled deletion timer if currently locked down
                         for (const auto& pending : RHC::StringUtils::split(pendingDeletions, ',')) {
@@ -606,7 +611,8 @@ namespace RHC {
                     // Active blocks
                     HWND hTitleBlocks = text(L"Active blocks", g_hFontTitle, TAG_TEXT);
                     g_hListBlocks = list(ID_LIST_BLOCKS);
-                    HWND hHintRemove = text(L"Removing a block takes three days to go through.", g_hFontSmall, TAG_MUTED);
+                    HWND hHintRemove = text(L"Removing takes three days. Pauses are booked a day ahead.", g_hFontSmall, TAG_MUTED);
+                    HWND bPauseBlock = button(L"Schedule pause", ID_BTN_PAUSE_BLOCK, Theme::Secondary());
                     HWND bRemoveBlock = button(L"Remove block", ID_BTN_REMOVE_BLOCK, Theme::Danger());
 
                     // Habit swaps
@@ -718,6 +724,7 @@ namespace RHC {
                     field(blocks, g_hListBlocks, "height: 136px; margin-top: 12px;", true);
                     UINode* removeRow = row(blocks, FIELD_H);
                     add(removeRow, hHintRemove, "flex-grow: 1; height: 18px; margin-right: 12px;");
+                    add(removeRow, bPauseBlock, "width: 140px; height: " + px(FIELD_H) + "; margin-right: 8px;");
                     add(removeRow, bRemoveBlock, "width: 130px; height: " + px(FIELD_H) + ";");
                     fit(blocks);
 
@@ -911,6 +918,15 @@ namespace RHC {
                         }
                     }
 
+                    if (id == ID_BTN_PAUSE_BLOCK) {
+                        int sel = SendMessageW(g_hListBlocks, LB_GETCURSEL, 0, 0);
+                        if (sel == LB_ERR || sel < 0 || sel >= (int)g_blockTargets.size()) {
+                            CustomModal::Show(hwnd, L"Select a block", L"Pick the block you want to pause from the list first.");
+                        } else {
+                            RHC::BlockPauses::Show(g_blockTargets[sel]);
+                        }
+                    }
+
                     if (id == ID_BTN_REMOVE_BLOCK) {
                         int sel = SendMessageW(g_hListBlocks, LB_GETCURSEL, 0, 0);
                         if (sel == LB_ERR) {
@@ -963,6 +979,7 @@ namespace RHC {
                                     };
                                     deleteFromList("BLOCKLIST_EXE", target);
                                     deleteFromList("BLOCKLIST_WEB", target);
+                                    RHC::BlockPauses::CancelAll(db, target);
                                     
                                     SyncHostsFileFromDB();
                                     CustomModal::Show(hwnd, L"Block Removed", L"Block on " + line + L" has been removed successfully.");

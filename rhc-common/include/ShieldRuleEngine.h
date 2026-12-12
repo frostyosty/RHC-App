@@ -25,13 +25,16 @@ namespace RHC {
             "pornhub", "onlyfans", "redtube", "brazzers", "xhamster", "rule34", "orgasm", "orgasms", "horny",
             "masturbate", "masturbation", "chaturbate", "fap", "fapping", "jerkoff", "jerk off", "blowjob", "blowjobs",
             "cumshot", "cumshots", "creampie", "deepthroat", "gangbang", "cunnilingus", "fellatio", "ejaculation",
-            "vagina", "clitoris", "penis", "erotica", "escort", "escorts", "striptease", "stripclub", "playboy", "beeg",
+            "vagina", "clitoris", "penis", "erotica", "escort service", "escort services", "escort agency", "escort agencies", "escort girl", "escort girls", "striptease", "stripclub", "playboy", "beeg",
             "spankbang", "eporner", "bdsmd", "色情", "黄片"
         };
         std::vector<std::string> softWords = {
             "explicit", "sensitive content", "fuck", "fucking", "bitch", "nude", "naked", "sex", "erotic",
             "cleavage", "lingerie", "bikini", "breast", "breasts", "boobs", "tits", "ass", "butt", "booty",
-            "intimacy", "intimate", "adult", "mature", "romance", "dildo", "underwear", "strip", "sensual"
+            "intimacy", "intimate", "adult", "mature", "romance", "dildo", "underwear", "strip", "sensual",
+            // Not a hard word: games have escort missions, police escort convoys, Ford made the Escort.
+            // The escort-service sense is caught by the phrases in the hard words
+            "escort"
         };
         // Soft words that count every time they appear; every other soft word counts once however
         // often it appears, so a chat or a script that swears a lot doesn't add up to a block

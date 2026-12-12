@@ -5,6 +5,7 @@
 #include "UIAScanner.h"
 #include "SystemOverride.h"
 #include "NightfallUI.h"
+#include "BlockPauses.h"
 #include "include/ShieldRuleEngine.h"
 #include "include/DatabaseManager.h"
 #include "include/MomentumEngine.h"
@@ -112,6 +113,7 @@ namespace RHC {
                         if (!parts.empty() && u8Exe == RHC::StringUtils::toLower(parts[0])) {
                             isAppBlocked = true; 
                             if (parts.size() >= 4 && parts[3] != "None" && RHC::Utils::IsTimeAllowed(parts[3])) isAppBlocked = false;
+                            if (isAppBlocked && RHC::BlockPauses::IsPaused(db, parts[0])) isAppBlocked = false;
                             if (isAppBlocked) { blockedExeName = exeName; TerminateProcess(hProcess, 0); break; }
                         }
                     }
@@ -158,6 +160,7 @@ namespace RHC {
                 auto parts = RHC::StringUtils::split(blocked, '|');
                 if (!parts.empty() && RHC::ShieldRuleEngine::hostMatchesDomain(host, parts[0])) {
                     if (parts.size() >= 4 && parts[3] != "None" && RHC::Utils::IsTimeAllowed(parts[3])) continue;
+                    if (RHC::BlockPauses::IsPaused(db, parts[0])) continue;
                     std::string domain = RHC::StringUtils::toLower(parts[0]);
                     if (domain.find("www.") == 0) domain = domain.substr(4);
                     isWebBlocked = true; blockedWebDomain = domain; break;

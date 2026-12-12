@@ -35,7 +35,7 @@ cl /nologo /c /O2 /std:c++17 /EHsc /utf-8 /W1 /wd4005 /FI"%HERE%msvc_compat.h" /
   "%REPO%\rhc-common\src\ShieldRuleEngine.cpp" "%REPO%\rhc-common\src\LeaderboardEngine.cpp" ^
   "%REPO%\rhc-desktop\src\main.cpp" "%REPO%\rhc-desktop\src\InstallerUI.cpp" "%REPO%\rhc-desktop\src\DesktopUtils.cpp" ^
   "%REPO%\rhc-desktop\src\Guardian.cpp" "%REPO%\rhc-desktop\src\DashboardUI.cpp" "%REPO%\rhc-desktop\src\TrayUI.cpp" ^
-  "%REPO%\rhc-desktop\src\SystemOverride.cpp" "%REPO%\rhc-desktop\src\TaskSchedulerSetup.cpp" "%REPO%\rhc-desktop\src\NightfallUI.cpp" ^
+  "%REPO%\rhc-desktop\src\SystemOverride.cpp" "%REPO%\rhc-desktop\src\TaskSchedulerSetup.cpp" "%REPO%\rhc-desktop\src\NightfallUI.cpp" "%REPO%\rhc-desktop\src\BlockPauses.cpp" ^
   "%REPO%\rhc-desktop\src\CrashReporter.cpp" "%REPO%\rhc-desktop\src\UIAScanner.cpp" "%REPO%\rhc-desktop\src\HostsBlocker.cpp" ^
   "%REPO%\rhc-desktop\src\ui\SmoothButton.cpp" "%REPO%\rhc-desktop\src\ui\FlexEngine.cpp" "%REPO%\rhc-desktop\src\ui\CSSEngine.cpp" ^
   "%REPO%\rhc-desktop\src\ui\Renderer.cpp" "%REPO%\rhc-desktop\src\ui\CustomModal.cpp" "%REPO%\rhc-desktop\src\ui\FlatCombo.cpp" "%REPO%\rhc-desktop\src\ui\Form.cpp" ^

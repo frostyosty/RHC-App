@@ -53,6 +53,9 @@ extern std::map<std::string, std::vector<TaskItem>> g_CategorizedTasks;
 // --- UI IDENTIFIERS ---
 #define IDI_APPICON 101
 #define WM_TRAYICON (WM_USER + 1)
+// Sent by a second launch to the one already running: put the tray icon back if it's gone, and
+// with wParam 1 (launched with --open) show the dashboard
+#define WM_RHC_SHOW_DASHBOARD (WM_USER + 2)
 #define ID_TRAY_EXIT 1001
 #define ID_TRAY_OPEN 1002
 #define ID_TRAY_OVERRIDE 1004
