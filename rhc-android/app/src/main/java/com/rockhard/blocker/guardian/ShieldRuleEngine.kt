@@ -23,9 +23,47 @@ class ShieldRuleEngine(private val prefs: SharedPreferences, private val appName
             val currentMins = (cal.get(Calendar.HOUR_OF_DAY) * 60) + cal.get(Calendar.MINUTE)
             return if (nfStart < nfEnd) currentMins in nfStart..nfEnd else currentMins >= nfStart || currentMins <= nfEnd
         }
+
+        /** The host in an address bar's text ("m.youtube.com/watch?v=..." gives "m.youtube.com"), or null for a search. As hostOf in rhc-common. */
+        fun hostOf(addressBarText: String?): String? {
+            var v = addressBarText?.trim()?.lowercase() ?: return null
+            if (v.isEmpty() || v.contains(' ')) return null
+            v = v.substringAfter("://")
+            v = v.substringBefore('/').substringBefore('?').substringBefore('#')
+            v = v.substringAfter('@').substringBefore(':').trimEnd('.')
+            return if (v.contains('.')) v.removePrefix("www.") else null
+        }
+
+        /** True when [host] is [domain] or one of its subdomains. */
+        fun hostIsOn(host: String?, domain: String): Boolean =
+            host != null && (host == domain || host.endsWith(".$domain"))
     }
 
     private val safeDomains = listOf("aistudio", "github", "codespaces")
+
+    /**
+     * A site that is never blocked and never taken for a video. Known in a browser by its address
+     * ([domain] or a subdomain). With no address bar (installed as a web app, which Chrome runs, or
+     * an app of its own whose package has [pkg] as one of its dot-separated parts) by one of its
+     * [names] on the page.
+     */
+    private class SafeSite(val domain: String, val names: List<String>, val pkg: String)
+
+    private val permanentSafeSites = listOf(
+        // The user's own website. Its games have "Full screen" buttons, which No Videos Mode took for
+        // a video player. The page header's accessible name is the site's full name
+        SafeSite("hightestosteronechristianity.com", listOf("high testosterone christianity", "hightestosteronechristianity.com"), "hightestosteronechristianity"),
+        SafeSite("gab.com", listOf("gab social", "gab.com"), "gab")
+    )
+
+    // No Videos Mode blocks these sites by address. The player on a video site's mobile page shows
+    // none of the controls the video-player check looks for until it goes full screen
+    private val videoSites = listOf(
+        "youtube.com", "youtu.be", "youtube-nocookie.com", "youtubekids.com", "netflix.com", "hulu.com", "twitch.tv",
+        "primevideo.com", "disneyplus.com", "max.com", "hbomax.com", "crunchyroll.com", "tiktok.com", "vimeo.com",
+        "dailymotion.com", "rumble.com", "bitchute.com", "odysee.com", "kick.com", "bilibili.com", "tubitv.com",
+        "pluto.tv", "peacocktv.com", "paramountplus.com"
+    )
     private val safePackages = listOf(
             "org.thoughtcrime.securesms", "com.whatsapp", "com.rockhard",
             "notion", "evernote", "simplenote", "zoho.notebook", "onenote", 
@@ -237,7 +275,49 @@ class ShieldRuleEngine(private val prefs: SharedPreferences, private val appName
         return null
     }
 
+    // A player's time readout: "0:12 / 3:45", "1:02:03 / 2:00:00"
+    private val playerTimeReadout = Regex("""\d{1,2}:\d{2}(:\d{2})?\s*/\s*\d{1,2}:\d{2}""")
+    private val seekWord = Regex("""\bseek\b""")
+    private val playbackLabels = setOf("play", "pause", "replay", "play (k)", "pause (k)")
+
+    /**
+     * Whether the screen shows a video player (No Videos Mode). A player's own view, its labelled
+     * controls or WeChat's Channels feed say so outright. A "Full screen" button counts only with a
+     * playback control beside it (play or pause, a time readout, a seek bar): games, maps and
+     * slideshows have full screen buttons too, and a game's mute button and volume sliders aren't
+     * playback controls.
+     */
+    private fun hasVideoPlayer(root: AccessibilityNodeInfo?): Boolean {
+        var fullScreen = false
+        var playback = false
+        fun visit(node: AccessibilityNodeInfo): Boolean {
+            val nClass = node.className?.toString()?.lowercase() ?: ""
+            val nText = (node.contentDescription ?: node.text)?.toString()?.lowercase()?.trim() ?: ""
+            val resName = node.viewIdResourceName?.lowercase() ?: ""
+
+            if (nClass.contains("videoview") || nClass.contains("playerview") || nClass.contains("pictureinpicture") || nClass.contains("exoplayer")) return true
+            if (nText.contains("play video") || nText.contains("pause video") ||
+                nText.contains("youtube video player") || nText.contains("play/pause")) return true
+            if (resName.contains("finder") || nClass.contains("finder")) return true
+            if (nText == "channels" || nText == "视频号") return true
+
+            if (nText.contains("fullscreen") || nText.contains("full screen")) fullScreen = true
+            if (nText in playbackLabels || seekWord.containsMatchIn(nText) || playerTimeReadout.containsMatchIn(nText)) playback = true
+            if (fullScreen && playback) return true
+
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                val found = visit(child)
+                child.recycle()
+                if (found) return true
+            }
+            return false
+        }
+        return root != null && visit(root)
+    }
+
     private var lastPackage: String = ""
+    private var lastActivity: String = ""
     private var lastKnownUrl: String? = null
 
     fun evaluate(packageName: String, className: String, rootNode: AccessibilityNodeInfo?, isAdminActive: () -> Boolean): ShieldAction {
@@ -290,6 +370,12 @@ class ShieldRuleEngine(private val prefs: SharedPreferences, private val appName
             lastKnownUrl = null
             GuardianService.addLog("📱 Focused App: " + lowerPkg + " (" + className + ")")
         }
+        // Another screen of the same app forgets the address too: Chrome runs installed web apps,
+        // which have no address bar, so the tab you left must not stand in for them
+        if (lowerClass.contains("activity") && lowerClass != lastActivity) {
+            lastActivity = lowerClass
+            lastKnownUrl = null
+        }
 
         // One walk of the screen gives its text, image count and (in browsers) the address bar. It's only
         // done when a rule below needs it, because every walk calls into the app on screen
@@ -310,6 +396,17 @@ class ShieldRuleEngine(private val prefs: SharedPreferences, private val appName
         val urlBarText = lastKnownUrl
 
         val lowerAllText by lazy(LazyThreadSafetyMode.NONE) { page.text }
+        val urlHost = if (isBrowserApp) hostOf(urlBarText) else null
+
+        // By its address in a browser. With no address bar (installed as an app, which Chrome runs,
+        // or an app of its own) by its name on the page
+        val onPermanentSafeSite by lazy(LazyThreadSafetyMode.NONE) {
+            val pkgParts = lowerPkg.split('.')
+            permanentSafeSites.any { site ->
+                if (isBrowserApp && urlBarText != null) hostIsOn(urlHost, site.domain)
+                else (isBrowserApp || site.pkg in pkgParts) && site.names.any { lowerAllText.contains(it) }
+            }
+        }
 
         if (isBrowserApp) {
             for (candidate in listOfNotNull(typedText, urlBarText)) {
@@ -348,13 +445,19 @@ class ShieldRuleEngine(private val prefs: SharedPreferences, private val appName
                 if (internetPkgs.any { lowerPkg.contains(it) || lowerClass.contains(it) }) return ShieldAction.Block("No Internet Mode Active", false)
             }
             else if (prefs.getBoolean("DRASTIC_NO_VIDEOS", false)) {
-                val videoPkgs = listOf("youtube", "netflix", "hulu", "twitch", "primevideo", "disney", "max", "crunchyroll", "mxtech.videoplayer")
+                val videoPkgs = listOf("youtube", "netflix", "hulu", "twitch", "primevideo", "disney", "max", "crunchyroll", "mxtech.videoplayer", "zhiliaoapp.musically", "com.ss.android.ugc", "tiktok", "vimeo", "dailymotion", "rumble")
                 if (videoPkgs.any { lowerPkg.contains(it) || lowerClass.contains(it) }) return ShieldAction.Block("No Videos Mode: Video App Blocked", false)
 
+                // Every video site is blocked by its address, with or without it on the blocklist
+                val videoSite = videoSites.firstOrNull { hostIsOn(urlHost, it) }
+                if (videoSite != null) {
+                    GuardianService.addLog("No Videos block: on $videoSite")
+                    return ShieldAction.Block("No Videos Mode: Video Site Blocked ($videoSite)", false)
+                }
+
                 val fullText = lowerAllText
-                val isGab = lowerPkg.contains("gab") || (urlBarText != null && urlBarText.contains("gab")) || fullText.contains("gab.com") || fullText.contains("gab social")
-                
-                if (!isGab) {
+
+                if (!onPermanentSafeSite) {
                     if (lowerPkg.contains("tencent.mm") && lowerClass.contains("finder")) {
                         return ShieldAction.Block("No Videos Mode: WeChat Video Feed Detected", false)
                     }
@@ -365,34 +468,7 @@ class ShieldRuleEngine(private val prefs: SharedPreferences, private val appName
                         if (hasEng || hasChi) return ShieldAction.Block("No Videos Mode: WeChat Video Text Detected", false)
                     }
 
-                    fun hasVideoControls(node: AccessibilityNodeInfo?): Boolean {
-                        if (node == null) return false
-                        val nClass = node.className?.toString()?.lowercase() ?: ""
-                        val nText = (node.contentDescription ?: node.text)?.toString()?.lowercase() ?: ""
-                        val resName = node.viewIdResourceName?.lowercase() ?: ""
-                        
-                        if (nClass.contains("videoview") || nClass.contains("playerview") || nClass.contains("pictureinpicture") || nClass.contains("exoplayer")) return true
-                        
-                        // Softened string-containment matches for reliable detection of custom players
-                        if (nText.contains("fullscreen") || nText.contains("full screen") || 
-                            nText.contains("play video") || nText.contains("pause video") || 
-                            nText.contains("youtube video player") || nText.contains("play/pause")) return true
-                        
-                        if (resName.contains("finder") || nClass.contains("finder")) return true
-                        if (nText == "channels" || nText == "视频号") return true
-                        
-                        for (i in 0 until node.childCount) {
-                            val child = node.getChild(i) ?: continue
-                            if (hasVideoControls(child)) {
-                                child.recycle()
-                                return true
-                            }
-                            child.recycle()
-                        }
-                        return false
-                    }
-                    
-                    if (hasVideoControls(rootNode)) return ShieldAction.Block("No Videos Mode: Video Player Detected", false)
+                    if (hasVideoPlayer(rootNode)) return ShieldAction.Block("No Videos Mode: Video Player Detected", false)
                 }
             }
         }
@@ -459,7 +535,7 @@ class ShieldRuleEngine(private val prefs: SharedPreferences, private val appName
         // In a browser, safe goes by the site you're on: "github" in a link or a tab used to switch the
         // guard off for every page. Other apps still go by their text
         val safeBy = if (isBrowserApp && urlBarText != null) urlBarText else lowerAllText
-        if (safeDomains.any { safeBy.contains(it) }) { lastAllowedText = textInput; return ShieldAction.Allow }
+        if (onPermanentSafeSite || safeDomains.any { safeBy.contains(it) }) { lastAllowedText = textInput; return ShieldAction.Allow }
 
         // --- PRE-PROCESSING: SAFE PHRASES ---
         var sanitizedText = lowerAllText

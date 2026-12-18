@@ -139,9 +139,9 @@ core decides can be tested without a phone.
 | # | Step | What it gives | Needs | Size | Status |
 |---|---|---|---|---|---|
 | 01 | [Groundwork](01-groundwork.md) | The APK opens its own home screen and runs on Momentum; the core module exists; the female/male bug is fixed | — | S | built 2026-10-16; waiting on its "Done when" checks (compile, `jvmTest`, emulator) |
-| 02 | [AR foundation](02-ar-foundation.md) | Camera and ARCore working past the Guardian; floors, benches and walls; sprites that stay put; tested on real phones | 01 | M | not started (wait i think this part way through?)  |
-| 03 | [House map](03-house-map.md) | The home as data, and the walked-routes rule proved on generated floor plans | 01 | M | not started |
-| 04 | [First visit](04-first-visit.md) | The parcel, bench, painting, knock and tour: the errands that map the home | 02, 03 | L | not started |
+| 02 | [AR foundation](02-ar-foundation.md) | Camera and ARCore working past the Guardian; floors, benches and walls; sprites that stay put; tested on real phones | 01 | M | built 2026-12-19 (items 1–10; recording put off). Garden test passed 2026-12-19; the indoor checklist is still to do |
+| 03 | [House map](03-house-map.md) | The home as data, and the walked-routes rule proved on generated floor plans | 01 | M | core built (`house/`, `save/`, fake-house tests pass); `tools/homevisits_sim` not made |
+| 04 | [First visit](04-first-visit.md) | The parcel, bench, painting, knock and tour: the errands that map the home | 02, 03 | L | core built (`story/`: the beat contract, `FirstVisit`, `SessionLog`, tests pass); the app's `ar/BeatRunner` is next |
 | 05 | [Coming back](05-coming-back.md) | The next day the painting is still on the wall, because the game finds known places again | 04 | L | not started |
 | 06 | [Emotions engine](06-emotions-engine.md) | How characters feel about things, about you and about each other | 01 | L | built 2026-10-16 (`mind/`, tests pass); the soak's charts in `tools/homevisits_sim` still to do |
 | 07 | [Conversations](07-conversations.md) | Characters talk about things and your answers change relationships; the content language | 06 | L | not started |
@@ -179,6 +179,7 @@ write the answer where the Ask is, with "(agreed with the user <date>)".
 | [08](08-visits-and-calendar.md) | Notifications when someone's at the door | None |
 | [08](08-visits-and-calendar.md) | Visitors per day | Up to 2 |
 | [10](10-visitors-in-ar.md) | Character voices | Short pitched blips, no voice acting |
+| [04](04-first-visit.md), [10](10-visitors-in-ar.md), [11](11-shop-and-deliveries.md) | The garden as part of the home (AR works well on the user's lawn, 2026-12-19). Rule 6 says never past the doorstep | Yes, as `OUTSIDE` rooms (the back garden, the deck): a visitor can admire the garden, a pot plant can go out there, the parcel can be on the front step. Only once the player has walked there themselves, never past the front gate or onto the street, and with outdoor tracking lines ("It's getting dark out here", no "switch a light on") |
 | [11](11-shop-and-deliveries.md) | Prices, lay-by, and whether buying counts on the leaderboard | Everyday items cost less than a day's Momentum; bigger ones go on lay-by; buying doesn't count |
 | [12](12-guardian-wall.md) | Any penalty for dismissing the block screen | None |
 | [art](art.md) | The style for people and things | **Decided (2026-09-27):** very high-res sprites with deep rotation detail (8+ views). Warm pixel art from autogen, Rachel drawn first. |

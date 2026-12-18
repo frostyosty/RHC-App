@@ -11,7 +11,16 @@ APKs build, and the paths `ar/...` below mean there. Build the rest of this step
 there, except what's about rooms: telling a floor from a bench, table or seat
 (the kit's `Surfaces` only says which way a plane faces), the beat runner, spot
 capture, and the wording of tracking hints (passed in as `TrackingPhrases`).
-Items 1, 2 and 4 below are done.
+
+**Where it stands (2026-12-19).** Items 1–10 are built and compile in all
+flavors: the kit's `ArTier` (waits out "still checking"), `ArSession` (install
+flow, `running` guard), `Surfaces` (plane → depth → feature point, Instant
+Placement, `floorY`), `QuadRenderer` (billboards, wall pictures, floor decals),
+`PlaneRenderer` (outlines), `Tracking` + `StairsWatch`; on Homevisits' side
+`homevisits-core`'s `house/SurfaceHeights` (floor, seat, table, bench by height,
+tested) and the test screen `homevisits/ar/ArTestScreen` with its report
+(`ArReport`) and stand-in art (`TestArt`). Item 11 (recording) is put off: see
+Findings. The garden test passed; the indoor checklist below is still to do.
 
 ## Goal
 
@@ -202,13 +211,22 @@ All in package `com.rockhard.blocker.ar` (the shared kit), except the room kinds
 - `ArSession`: the lifecycle, and a per-frame callback with the camera pose, the
   tracking state and hint, the light estimate, and access to the CPU grey image and
   the point cloud (step 05 uses those two).
-- `Surfaces.hit(frame, x, y): SurfaceHit?` (today: the way it faces and its
-  height; still to add: the pose) and `Surfaces.floorY`. The kind (floor, bench,
-  table, seat) is worked out on Homevisits' side from the height above the floor.
-- `ArRenderer`: add, move and remove sprites (billboard, wall or decal) at world
-  poses, each with an animation, a facing and a tint.
-- `Tracking.getHint(camera, phrases)`: the current hint (or null), in the
-  game's own words; and the stairs flag.
+- `ArSession.setup(userRequestedInstall): Setup` (READY, INSTALLING: call
+  again from onResume with `false`, FAILED: `lastError`); `resume()` is safe to
+  call twice; `depthOn`.
+- `Surfaces.hit(frame, x, y): SurfaceHit?` (plane, then depth, then a feature
+  point with a normal; the hit's `facing`, `y`, `source`, `pose`, upright
+  anchors and `wallYaw()`), `Surfaces.instant(frame, x, y, distance, facing)`,
+  `Surfaces.planes(session)` and `Surfaces.floorY(planes, cameraY)`. The kind
+  (floor, seat, table, bench) is Homevisits': `house/SurfaceHeights` in
+  `homevisits-core`, from the height above the floor.
+- `ArRenderer`: `place`/`remove` figures; `placeQuad`/`remove` pictures
+  (`QuadKind` BILLBOARD, WALL or DECAL, with `lift`, `bounce`, `pulse`, `alpha`);
+  `queue { frame, session -> }` for anything touching ARCore; `onFrame` (GL
+  thread, every frame: where observations come from); `floorY`, `cameraY`,
+  `planes`, `stairs`; `showPlanes` for debug.
+- `Tracking.getHint(camera, phrases[, stairs])`: the current hint (or null), in
+  the game's own words, the stairs line winning while `StairsWatch.onStairs`.
 
 ## Ask
 
@@ -219,6 +237,58 @@ All in package `com.rockhard.blocker.ar` (the shared kit), except the room kinds
   Settings, which the Guardian locks. Default: explain, and use the 2D visits. The
   alternative is a narrow allowance for our own App Info page. USER: is there a way around this settings so e.g. can we make a narrow exception in the guardian system so the user can get to the camera settings, or have our own camera settings tunnel within the app, or pause the guardian as a one off for a few minutes while the user fixes this?
 
+  CLAUDE (2026-12-19): there's no tunnel inside the app: once Android stops
+  asking, only Settings (or a computer with adb) can give the camera back. So
+  it's one of these, all in the Guardian (`ShieldRuleEngine.evaluate`, next to
+  the permission-prompt check):
+  1. **A one-off pause** (`ALLOW_SETTINGS_UNTIL` for a few minutes). Easiest,
+     but it unlocks all of Settings, which the CLAUDE.md rule forbids for
+     permissions.
+  2. **A narrow window (recommended).** A button "Let me fix it in Settings"
+     sets `ALLOW_OWN_APP_INFO_UNTIL` (90 s) and opens our own App Info page
+     (`Settings.ACTION_APPLICATION_DETAILS_SETTINGS`, `package:` ours). While
+     it's set, the Guardian lets through only Settings pages whose class looks
+     like app details (`appinfo`, `appdetails`, `installedapps`) and that show
+     our app's name, plus the permission controller (where the Camera switch
+     is). Accessibility, device admin and the uninstaller stay locked, and the
+     window closes the moment our app is back in front. The catch: App Info
+     has a Force stop button, which would stop the Guardian until the app is
+     next opened. The Guardian can block that one button by its text while the
+     window is open.
+  3. **Do nothing special**: explain, and use the 2D visits (the default).
+
+  Your call between 2 and 3 (1 is there for completeness). Nothing is built
+  yet: `ShieldRuleEngine.kt` has other uncommitted work in it today.
+
 ## Findings
 
-(Filled in from the at-home test and the emulator try.)
+**The garden (the user, 2026-12-19).** The AR test screen in the garden "looks
+great": the ground is found on grass, and figures placed on the lawn stay put
+in daylight. That was ROADMAP item 3's "ten minutes in the yard" (grass and
+sunlight), so:
+- ARCore works on the user's phone outdoors, the biggest unknown in two of the
+  three plans. Netbeasts Go 06 (fights through the camera) can rely on it.
+- A garden, deck or yard can be a place in Homevisits too (see the Ask on
+  outdoor rooms in the README).
+- Not measured: how far off a figure was after walking away, battery and heat.
+  The report button (built after the test) gives those numbers next time.
+
+**Still to do: indoors.** The checklist above (lounge → kitchen → bedroom, a
+plain wall, the evening), on a build with this step's screen. Tap a wall for
+the painting, a bench or table for the parcel, the floor for the figure; long
+press for Instant Placement. Then [Export report] and paste it here.
+
+**Recording (item 11): put off.** Nothing can replay a recording yet: the
+Codespace emulator has no GPU, and the Windows emulator hasn't been tried with
+ARCore. Build it when a replay target exists; the privacy rules in item 11
+stand.
+
+**Built differently from the plan:**
+- People are rigged 3D figures (`FigureRenderer`, `figure-core`), not
+  billboards: the user moved the cast to 3D after this plan was written. Quads
+  (`QuadRenderer`) are for flat things: parcels, paintings, glowing tap targets.
+- `SurfaceHit` has a `source` (PLANE, DEPTH, POINT, INSTANT) instead of
+  `isDepth`, and `wallYaw()` for pictures on walls.
+- ARCore was already on the phone, so `ALLOW_STORE_UNTIL` (item 5) wasn't
+  needed and isn't built. Add it only if a phone without ARCore can't reach the
+  Play Store past the Guardian.

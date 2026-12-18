@@ -1,10 +1,6 @@
 # RHC roadmap
 
 
-TODO
-
-Grass and sunlight check
-
 - Sculpt mode in the viewer. Run node tools/figures/viewer/serve.mjs, open http://localhost:5178, pick someone on the cast shelf and tick Sculpt. Each click on their face adds a soft blob; Alt-click carves one out. There are controls for size, softness and left/right mirroring, plus Undo (Ctrl+Z) and Clear. Each click saves to tools/figures/sculpts/<name>.json and rebuilds that person in about 1.5 seconds. When you're happy, press Cast → APK to put the faces in the game.
 
 
@@ -21,7 +17,7 @@ the user <date>".
 |---|---|---|
 | `NETBEASTS_WEB_PLAN/` | **First (2026-11-12).** The Wilds in a browser in the user's website's Games tab: Kotlin 2.x, publishing on release, the battle rules into `world-core`, the web client, save and Aether in Supabase, multiplayer, in 6 steps | 01 built 2026-11-12: Kotlin 2.4.21, and `netbeasts-web` walks today's Wilds in desktop Chrome (Firefox, Safari and a phone still to try) |
 | `NETBEASTS_PLAN.md` | The Wilds; Wilds phases 4-6 (its §2-4 moved to `NETBEASTS_WEB_PLAN/`) | Wilds phases 1-3 are built. Two loose notes from the user sit near the end of the file (see 1 and 5 below) |
-| `HOMEVISITS_PLAN/` | The game in the female Gamers APK, in 12 steps | Code exists for step 01 and part of step 02, and no step is signed off: the plan's table still says "not started". The APK shows a placeholder screen, so it has no game at the moment |
+| `HOMEVISITS_PLAN/` | The game in the female Gamers APK, in 12 steps | (2026-12-19) 01 built; 02 built, garden test passed, indoor test to do; the cores of 03, 04 and 06 built and tested. The APK still shows a placeholder: the first visit needs the app's beat runner (04) |
 | `NETBEASTS_GO_PLAN/` | Netbeasts outdoors on foot, in 8 steps | Nothing built. The design is a proposal, with four questions to answer before its step 01 |
 
 ## What the games share
@@ -32,7 +28,7 @@ other.
 | Shared thing | Where it is today | Who needs it | Planned in |
 |---|---|---|---|
 | The camera and ARCore code | The AR kit, `app/src/ar/` (package `com.rockhard.blocker.ar`), built by both Gamers APKs | Homevisits, Netbeasts Go | Built (Go 05, 2026-10-16) |
-| Drawing sprites over the camera | Not built | Homevisits, Netbeasts Go | Homevisits 02, built in the shared kit |
+| Drawing sprites over the camera | The AR kit: `QuadRenderer` (billboards, wall pictures, floor decals) and `FigureRenderer` (rigged 3D people) | Homevisits, Netbeasts Go | Built (Homevisits 02, 2026-12-19); works outdoors on grass |
 | Asking for an Android permission past the Guardian | `PermissionGate` in `main`; `LocationEngine` and `CameraPermission` both use it | Location, camera, step counter | Built (Go 05, 2026-10-16) |
 | Decoding the autogen GIFs | `world/SpriteBank.kt` | The Wilds, both camera games | Built; the kit reuses it |
 | The fight rules | `engines/combat/`, Android only | The battle screen, the Wilds, Netbeasts Go, the web, multiplayer | `NETBEASTS_WEB_PLAN/` 03 moves them to `world-core` |
@@ -76,6 +72,11 @@ outdoor game.
    ground get found on grass, and does a sprite stay put in sunlight? How
    well AR works on the user's phone is the biggest unknown in two of the
    three plans, and this is the cheapest point to find out.
+   **The yard part passed (2026-12-19):** the user tried the AR test screen
+   in the garden and it "looks great": the lawn is found and figures stay put
+   in daylight. The rest of 02 was built the same day (pictures over the
+   camera, plain-wall fallbacks, floor height, surface kinds, stairs, the
+   report). Left: the indoor checklist, with [Export report].
 4. **Homevisits 03, then 04: the first visit.** The first playable
    Homevisits, and the end of the placeholder.
 5. **The net thrown while you walk** (the first loose note in

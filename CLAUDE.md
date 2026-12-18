@@ -172,5 +172,8 @@ exploring. Rules that keep the design working:
   camera and ARCore code both Gamers APKs build (`sourceSets` in
   `app/build.gradle.kts`); the Timesavers APKs build neither it nor ARCore. It
   knows nothing about either game: wording (`TrackingPhrases`) and what a
-  surface is (a bench, a lawn) are the game's. Sprites over the camera get built
-  here, once.
+  surface is (a bench, a lawn) are the game's. Drawing over the camera is built
+  here, once: `FigureRenderer` for rigged 3D people, `QuadRenderer` for flat
+  things (billboards, pictures on walls, floor decals). Anything that touches
+  ARCore goes through `ArRenderer.queue` (the GL thread). It works outdoors on
+  grass in daylight (the user's garden test, 2026-12-19).

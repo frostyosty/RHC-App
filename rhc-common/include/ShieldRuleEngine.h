@@ -68,8 +68,11 @@ namespace RHC {
         };
         // Sites the content guard leaves alone (coding this app means reading these word lists)
         std::vector<std::string> safeDomains = {"github", "codespaces", "aistudio"};
+        // Sites always allowed, by host and its subdomains: the user's own website and Gab
+        // (permanentSafeSites on Android)
+        std::vector<std::string> permanentSafeSites = {"hightestosteronechristianity.com", "gab.com"};
         // Apps it leaves alone, by window title, for windows with no address bar
-        std::vector<std::string> safeTitles = {"github", "codespaces", "aistudio", "lcode", "visual studio code"};
+        std::vector<std::string> safeTitles = {"github", "codespaces", "aistudio", "lcode", "visual studio code", "high testosterone christianity", "gab social"};
         // Words that block a browser address or search outright
         std::vector<std::string> explicitAddressWords = {"sexy", "porn", "nude", "naked", "nsfw", "porno", "onlyfans", "xvideo", "pornhub", "rule34", "erotic"};
 

@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
+    <!-- The AR test report names the installed ARCore version (Android 11+ hides other packages otherwise) -->
+    <queries>
+        <package android:name="com.google.ar.core" />
+    </queries>
     <application>
         <meta-data android:name="com.google.ar.core" android:value="optional" />
         <activity android:name=".homevisits.HomevisitsActivity" 

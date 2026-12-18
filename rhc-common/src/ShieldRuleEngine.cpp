@@ -57,6 +57,7 @@ namespace RHC {
         if (!site.empty()) {
             std::string s = StringUtils::toLower(site);
             for (const auto& domain : safeDomains) if (s.find(domain) != std::string::npos) return {ShieldAction::ALLOW, ""};
+            for (const auto& domain : permanentSafeSites) if (hostMatchesDomain(s, domain)) return {ShieldAction::ALLOW, ""};
         } else {
             std::string t = StringUtils::toLower(windowTitle);
             for (const auto& name : safeTitles) if (t.find(name) != std::string::npos) return {ShieldAction::ALLOW, ""};
