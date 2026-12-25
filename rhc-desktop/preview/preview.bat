@@ -29,7 +29,7 @@ powershell -NoProfile -Command "(Get-Content '%REPO%\rhc-desktop\app.manifest') 
 rc /nologo /fo preview.res preview.rc || exit /b 1
 
 if not exist sqlite3.obj cl /nologo /c /O1 /w "%REPO%\rhc-common\src\sqlite3.c" /Fosqlite3.obj || exit /b 1
-cl /nologo /c /O2 /std:c++17 /EHsc /utf-8 /W1 /wd4005 /FI"%HERE%msvc_compat.h" /D_CRT_SECURE_NO_WARNINGS ^
+cl /nologo /c /O2 /std:c++17 /EHsc /utf-8 /W1 /wd4005 /FI"%HERE%msvc_compat.h" /D_CRT_SECURE_NO_WARNINGS /DRHC_PREVIEW ^
   /I"%REPO%\rhc-common" /I"%REPO%\rhc-desktop\src" ^
   "%REPO%\rhc-common\src\StringUtils.cpp" "%REPO%\rhc-common\src\DatabaseManager.cpp" "%REPO%\rhc-common\src\MomentumEngine.cpp" ^
   "%REPO%\rhc-common\src\ShieldRuleEngine.cpp" "%REPO%\rhc-common\src\LeaderboardEngine.cpp" ^
@@ -38,8 +38,7 @@ cl /nologo /c /O2 /std:c++17 /EHsc /utf-8 /W1 /wd4005 /FI"%HERE%msvc_compat.h" /
   "%REPO%\rhc-desktop\src\SystemOverride.cpp" "%REPO%\rhc-desktop\src\TaskSchedulerSetup.cpp" "%REPO%\rhc-desktop\src\NightfallUI.cpp" "%REPO%\rhc-desktop\src\BlockPauses.cpp" ^
   "%REPO%\rhc-desktop\src\CrashReporter.cpp" "%REPO%\rhc-desktop\src\UIAScanner.cpp" "%REPO%\rhc-desktop\src\HostsBlocker.cpp" ^
   "%REPO%\rhc-desktop\src\ui\SmoothButton.cpp" "%REPO%\rhc-desktop\src\ui\FlexEngine.cpp" "%REPO%\rhc-desktop\src\ui\CSSEngine.cpp" ^
-  "%REPO%\rhc-desktop\src\ui\Renderer.cpp" "%REPO%\rhc-desktop\src\ui\CustomModal.cpp" "%REPO%\rhc-desktop\src\ui\FlatCombo.cpp" "%REPO%\rhc-desktop\src\ui\Form.cpp" ^
-  "%REPO%\rhc-desktop\cloak\SafeModeCloak.cpp" || exit /b 1
+  "%REPO%\rhc-desktop\src\ui\Renderer.cpp" "%REPO%\rhc-desktop\src\ui\CustomModal.cpp" "%REPO%\rhc-desktop\src\ui\FlatCombo.cpp" "%REPO%\rhc-desktop\src\ui\Form.cpp" || exit /b 1
 link /nologo /SUBSYSTEM:WINDOWS /MANIFEST:NO /OUT:rhc_preview.exe *.obj preview.res ^
   gdi32.lib user32.lib ole32.lib oleaut32.lib winhttp.lib rpcrt4.lib comctl32.lib uuid.lib powrprof.lib ^
   gdiplus.lib dwmapi.lib uxtheme.lib shell32.lib advapi32.lib taskschd.lib comsupp.lib || exit /b 1

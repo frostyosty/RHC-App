@@ -94,6 +94,11 @@ Section "Install"
     File "rhc_guardian_svc.exe"
     File "rhc_icon.ico"
 
+    ; 3b. Versions before this one started at logon from a Run key; the scheduled task
+    ;     (and the service's relaunch) do that now, so an upgrade takes it out
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "RHC_Core"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Sync_Service_Host"
+
     ; 4. Create Shortcuts
     ; --open shows the dashboard (and finds it when the tray icon is hidden)
     CreateShortcut "$SMPROGRAMS\${APPNAME}.lnk" "$INSTDIR\${APPEXE}" "--open" "$INSTDIR\rhc_icon.ico"
@@ -147,6 +152,14 @@ Section "Uninstall"
     ; 2. Kill the app before uninstalling
     ExecWait "taskkill /F /IM ${APPEXE} /T"
 
+    ; 2a. Take RHC's lines out of the hosts file, now the stopped service can't write them
+    ;     back. The app does it (--clear-hosts), as it alone knows its markers
+    ExecWait '"$INSTDIR\${APPEXE}" --clear-hosts'
+
+    ;     And the Run key older versions set (see the install section)
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "RHC_Core"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Sync_Service_Host"
+
     ; 2b. Remove the GUI relaunch scheduled task (logon/unlock/wake). The app
     ;     normally removes this itself from the in-app System Override exit;
     ;     this covers an Add/Remove Programs uninstall that bypasses it.
@@ -156,6 +169,9 @@ Section "Uninstall"
     Delete "$INSTDIR\${APPEXE}"
     Delete "$INSTDIR\${SVCEXE}"
     Delete "$INSTDIR\rhc_icon.ico"
+    Delete "$INSTDIR\rhc_state.db"
+    Delete "$INSTDIR\rhc_state.db-journal"
+    Delete "$INSTDIR\rhc_crash_log.txt"
     Delete "$INSTDIR\uninstall.exe"
 
     ; 4. Remove shortcuts

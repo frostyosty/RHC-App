@@ -337,6 +337,14 @@ class ShieldRuleEngine(private val prefs: SharedPreferences, private val appName
             return ShieldAction.Allow
         }
 
+        // Android's uninstall prompt after a scheduled uninstall came due and was executed (MainOverrideUI).
+        // The window on screen counts too: a background app's event mustn't close the prompt.
+        // Before Nightfall, the drastic modes and anti-tamper, which would all block it
+        if ((lowerPkg.contains("packageinstaller") || rootPkg.contains("packageinstaller")) &&
+            System.currentTimeMillis() < prefs.getLong("ALLOW_UNINSTALL_PROMPT_UNTIL", 0L)) {
+            return ShieldAction.Allow
+        }
+
         val isHomeLauncher = homeLauncherWords.any { lowerPkg.contains(it) || lowerClass.contains(it) } || 
                              lowerPkg.contains("home") || 
                              (lowerClass.contains("home") && (lowerPkg.contains("launcher") || lowerPkg.contains("home") || lowerPkg.contains("systemui")))

@@ -10,7 +10,8 @@
 #include <cwchar>
 #include <iomanip>
 #include <sstream>
-#include <wininet.h>
+#include <winhttp.h>
+#include "include/LeaderboardEngine.h"
 #include "ui/Dpi.h"
 #include "ui/Form.h"
 #include "ui/Palette.h"
@@ -28,36 +29,33 @@ namespace RHC {
 
         long long GetNetworkTimeMs() {
             if (g_PreviewMode) return 0; // the preview draws offline
-            HMODULE hWinInet = LoadLibraryA("wininet.dll");
-            if (!hWinInet) return 0;
-            typedef PVOID(WINAPI *IOpenA)(LPCSTR, DWORD, LPCSTR, LPCSTR, DWORD);
-            typedef PVOID(WINAPI *IOpenUrlA)(PVOID, LPCSTR, LPCSTR, DWORD, DWORD, PVOID);
-            typedef BOOL(WINAPI *IQueryInfoA)(PVOID, DWORD, LPVOID, LPDWORD, LPDWORD);
-            typedef BOOL(WINAPI *IClose)(PVOID);
-
-            IOpenA pInternetOpenA = (IOpenA)GetProcAddress(hWinInet, "InternetOpenA");
-            IOpenUrlA pInternetOpenUrlA = (IOpenUrlA)GetProcAddress(hWinInet, "InternetOpenUrlA");
-            IQueryInfoA pHttpQueryInfoA = (IQueryInfoA)GetProcAddress(hWinInet, "HttpQueryInfoA");
-            IClose pInternetCloseHandle = (IClose)GetProcAddress(hWinInet, "InternetCloseHandle");
-
+            // The Date header of RHC's own server (the leaderboard's Supabase host), through
+            // WinHttp as the leaderboard uses it: a HEAD request, which any answer (a 404 too)
+            // carries the date on, so nothing is sent and no key is needed. Not some other
+            // company's site, and not network calls looked up by name at run time: antivirus
+            // scoring holds both against an exe
             long long netTimeMs = 0;
-            if (pInternetOpenA && pInternetOpenUrlA && pHttpQueryInfoA && pInternetCloseHandle) {
-                PVOID hInt = pInternetOpenA("RHC_Agent", 1, NULL, NULL, 0);
-                if (hInt) {
-                    PVOID hUrl = pInternetOpenUrlA(hInt, "https://google.com", NULL, 0, 0x80000000 | 0x04000000, 0);
-                    if (hUrl) {
-                        SYSTEMTIME st; DWORD size = sizeof(st); DWORD index = 0;
-                        if (pHttpQueryInfoA(hUrl, 0x40000015, &st, &size, &index)) {
+            HINTERNET hSession = WinHttpOpen(L"RHC Native/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+            if (hSession) {
+                WinHttpSetTimeouts(hSession, 5000, 5000, 5000, 5000);
+                HINTERNET hConnect = WinHttpConnect(hSession, RHC::LeaderboardEngine::serverHost().c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
+                if (hConnect) {
+                    HINTERNET hRequest = WinHttpOpenRequest(hConnect, L"HEAD", L"/", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+                    if (hRequest) {
+                        SYSTEMTIME st; DWORD size = sizeof(st);
+                        if (WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+                            WinHttpReceiveResponse(hRequest, NULL) &&
+                            WinHttpQueryHeaders(hRequest, WINHTTP_QUERY_DATE | WINHTTP_QUERY_FLAG_SYSTEMTIME, WINHTTP_HEADER_NAME_BY_INDEX, &st, &size, WINHTTP_NO_HEADER_INDEX)) {
                             FILETIME ft; SystemTimeToFileTime(&st, &ft);
                             ULARGE_INTEGER ull; ull.LowPart = ft.dwLowDateTime; ull.HighPart = ft.dwHighDateTime;
                             netTimeMs = (ull.QuadPart - 116444736000000000ULL) / 10000ULL;
                         }
-                        pInternetCloseHandle(hUrl);
+                        WinHttpCloseHandle(hRequest);
                     }
-                    pInternetCloseHandle(hInt);
+                    WinHttpCloseHandle(hConnect);
                 }
+                WinHttpCloseHandle(hSession);
             }
-            FreeLibrary(hWinInet);
             return netTimeMs;
         }
 
@@ -127,34 +125,24 @@ namespace RHC {
         void ExecuteUninstall() {
             RHC::HostsBlocker::SyncHostsFile(std::vector<std::string>());
             RHC::TaskScheduler::RemoveTask();
-            HKEY hKey;
-            if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Run", 0, KEY_WRITE, &hKey) == ERROR_SUCCESS) {
-                RegDeleteValueA(hKey, "RHC_Core"); RegDeleteValueA(hKey, "Sync_Service_Host"); RegCloseKey(hKey);
+            // The installer's own uninstall.exe, next to this exe, does the rest: it stops and
+            // removes the guardian service, ends this app, and deletes its files, shortcuts and
+            // Add/Remove Programs entry (installer.nsi). It used to be a hidden cmd.exe that
+            // pinged localhost to wait and then deleted this exe's folder, which is how malware
+            // deletes itself, so antivirus scoring counted it. This process is already elevated
+            // (app.manifest) and the uninstaller inherits that; the waiting period before this
+            // point is the gate, not UAC.
+            wchar_t path[MAX_PATH] = {0}; GetModuleFileNameW(NULL, path, MAX_PATH);
+            std::wstring dir(path);
+            size_t pos = dir.find_last_of(L"\\/");
+            dir = (pos != std::wstring::npos) ? dir.substr(0, pos) : L".";
+            std::wstring uninstaller = dir + L"\\uninstall.exe";
+            HINSTANCE started = ShellExecuteW(NULL, L"open", uninstaller.c_str(), L"/S", dir.c_str(), SW_SHOWNORMAL);
+            if ((INT_PTR)started <= 32) {
+                RHC::UI::CustomModal::Show(hwnd, L"Uninstall", L"The uninstaller couldn't start. Remove RHC Momentum Shield from Settings > Apps instead.");
+                return;
             }
-
-            char path[MAX_PATH]; GetModuleFileNameA(NULL, path, MAX_PATH);
-            std::string exePath(path);
-
-            // Get directory containing the executable to resolve the absolute install dir
-            size_t pos = exePath.find_last_of("\\/");
-            std::string dir = (pos != std::string::npos) ? exePath.substr(0, pos + 1) : "";
-            if (!dir.empty() && (dir.back() == '\\' || dir.back() == '/')) dir.pop_back();
-
-            // Stop and remove the guardian service, its Add/Remove Programs
-            // entry, and the whole install directory (exe, service exe, db,
-            // icon, generated uninstall.exe) - not just the two files the
-            // old flow deleted. This process already runs elevated
-            // (app.manifest requests requireAdministrator), so no extra
-            // "runas" prompt is needed here; the delay before this point is
-            // what makes the exit legitimate, not a UAC gate.
-            std::string cmd =
-                "/c sc stop RHCGuardian & sc delete RHCGuardian"
-                " & reg delete \"HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RHC Momentum Shield\" /f"
-                " & del \"%USERPROFILE%\\Desktop\\RHC Momentum Shield.lnk\""
-                " & del \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\RHC Momentum Shield.lnk\""
-                " & ping 127.0.0.1 -n 3 > nul"
-                " & rmdir /s /q \"" + dir + "\"";
-            ShellExecuteA(NULL, "open", "cmd.exe", cmd.c_str(), NULL, SW_HIDE); ExitCleanly();
+            ExitCleanly();
         }
 
         void ScheduleOrExecute(const std::string& type) {

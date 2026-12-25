@@ -1,7 +1,9 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#ifdef RHC_PREVIEW
 #include <gdiplus.h>
+#endif
 #include <chrono>
 #include <thread>
 #include <vector>
@@ -20,8 +22,6 @@
 #include "include/DatabaseManager.h"
 
 // --- Unity Build Includes ---
-#include "../cloak/SafeModeCloak.h"
-
 #include "UIAScanner.h"
 #include "HostsBlocker.h"
 #include "SystemOverride.h"
@@ -105,6 +105,9 @@ static HWND CreateMainWindows(HINSTANCE hInstance) {
 // PNGs in <folder>, then exits. It never installs, registers startup, touches the
 // hosts file or starts the Guardian, and its database is a throwaway one in
 // %TEMP%, so it is safe to run on a dev machine to see the UI.
+// Only preview.bat's build has it (RHC_PREVIEW): the released exe has no code that
+// captures windows to image files, which antivirus scoring counts as spyware-like.
+#ifdef RHC_PREVIEW
 static bool SaveWindowPng(HWND hwnd, const std::wstring& path) {
     RECT rc; GetWindowRect(hwnd, &rc);
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
@@ -237,13 +240,14 @@ static int RunPreview(HINSTANCE hInstance, std::wstring outDir) {
     RHC::UI::Renderer::Shutdown();
     return 0;
 }
+#endif // RHC_PREVIEW
 
 // ==========================================
 // APPLICATION ENTRY POINT
 // ==========================================
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
     // --open: you opened it yourself (the Start menu and desktop shortcuts pass it), so show the
-    // dashboard. The Run key, the scheduled task and the service start it without, in the tray
+    // dashboard. The scheduled task and the service start it without, in the tray
     bool openDashboard = false;
     {
         int argc = 0;
@@ -251,24 +255,33 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         if (argv) {
             for (int i = 1; i < argc; i++) {
                 if (wcscmp(argv[i], L"--open") == 0) openDashboard = true;
+                // The uninstaller's (installer.nsi), once the service is stopped: takes RHC's
+                // lines out of the hosts file and does nothing else
+                if (wcscmp(argv[i], L"--clear-hosts") == 0) {
+                    LocalFree(argv);
+                    RHC::HostsBlocker::SyncHostsFile(std::vector<std::string>());
+                    return 0;
+                }
+#ifdef RHC_PREVIEW
                 if (wcscmp(argv[i], L"--preview") == 0) {
                     std::wstring out = (i + 1 < argc) ? argv[i + 1] : L".";
                     LocalFree(argv);
                     return RunPreview(hInstance, out);
                 }
+#endif
             }
             LocalFree(argv);
         }
     }
 
     // Self-install/uninstall check must run before anything else - in
-    // particular before CloakEngine::RegisterStartup() below, which would
+    // particular before TaskScheduler::EnsureTask() below, which would
     // otherwise register whatever temporary path this exe was launched
     // from (e.g. a Downloads folder) instead of the installed copy.
     if (RHC::InstallerUI::CheckAndInstall(hInstance)) return 0;
 
-    // Single-instance guard. The Run key, the scheduled task and the service
-    // watchdog can all try to launch the GUI around the same moment (e.g. at
+    // Single-instance guard. The scheduled task and the service watchdog
+    // can both try to launch the GUI around the same moment (e.g. at
     // logon, or right after a kill); without this they'd stack duplicate
     // windows. If one is already up, surface it and exit.
     CreateMutexW(NULL, FALSE, L"Global\\RHCMomentumShieldSingleton");
@@ -286,11 +299,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     }
 
     RHC::CrashReporter::Initialize();
-    RHC::CloakEngine::UncloakIfNeeded();
-    RHC::CloakEngine::RegisterStartup();
-    // Register/heal the logon + unlock + wake-from-sleep scheduled task. Done
-    // after RegisterStartup for the same reason: by here we're the installed
-    // exe, not a temp copy. Idempotent, so re-running each launch self-heals it.
+    // Register/heal the logon + unlock + wake-from-sleep scheduled task: the
+    // app's only autostart (with the service's relaunch). Done after the
+    // install check above: by here we're the installed exe, not a temp copy.
+    // Idempotent, so re-running each launch self-heals it.
     RHC::TaskScheduler::EnsureTask();
     InitCommonControls();
     RHC::UI::Renderer::Initialize(); 

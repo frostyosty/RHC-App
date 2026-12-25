@@ -55,8 +55,7 @@ for src in \
     rhc-desktop/src/ui/Renderer.cpp \
     rhc-desktop/src/ui/CustomModal.cpp \
     rhc-desktop/src/ui/FlatCombo.cpp \
-    rhc-desktop/src/ui/Form.cpp \
-    rhc-desktop/cloak/SafeModeCloak.cpp; do
+    rhc-desktop/src/ui/Form.cpp; do
   DESKTOP_OBJS+=("$(compile "$src")")
 done
 

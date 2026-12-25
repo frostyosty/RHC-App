@@ -152,9 +152,8 @@ internal fun MainActivity.setupSystemOverrideUI() {
             updateOverrideUI()
         } else if (unlockTime > 0 && System.currentTimeMillis() >= unlockTime && unlockType == "UNINSTALL") {
             // EXECUTE UNINSTALL
-            // Reset override preferences so they do not persist across reinstallations/cancellations
-            prefs.edit().putLong("OVERRIDE_UNLOCK_TIME", 0L).putString("OVERRIDE_TYPE", "").apply()
-            updateOverrideUI()
+            // Let Android's uninstall prompt past the Guardian (Nightfall and the drastic modes block it otherwise)
+            prefs.edit().putLong("ALLOW_UNINSTALL_PROMPT_UNTIL", System.currentTimeMillis() + 5 * 60 * 1000L).apply()
             try {
                 val dpm = activity.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
                 val compName = ComponentName(activity, AdminReceiver::class.java)
@@ -165,7 +164,11 @@ internal fun MainActivity.setupSystemOverrideUI() {
                 intent.data = Uri.parse("package:${activity.packageName}")
                 intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
                 activity.startActivity(intent)
+                // The slot is used up once the prompt opens, so it doesn't stay unlocked if you back out
+                prefs.edit().putLong("OVERRIDE_UNLOCK_TIME", 0L).putString("OVERRIDE_TYPE", "").apply()
+                updateOverrideUI()
             } catch (e: Exception) {
+                prefs.edit().remove("ALLOW_UNINSTALL_PROMPT_UNTIL").apply()
                 Toast.makeText(activity, "Uninstall failed to launch.", Toast.LENGTH_SHORT).show()
             }
         } else {

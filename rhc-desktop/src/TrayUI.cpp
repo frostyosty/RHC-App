@@ -6,14 +6,13 @@
 #include "ui/SmoothButton.h"
 #include <windows.h>
 #include <shellapi.h>
+#include <powrprof.h>
 #include <chrono>
 #include "ui/Dpi.h"
 #include "ui/DoubleBuffer.h"
 #include <gdiplus.h>
 #include <algorithm>
 using RHC::UI::Dpi;
-
-#include "../cloak/SafeModeCloak.h"
 
 namespace RHC {
     namespace TrayUI {
@@ -48,12 +47,12 @@ namespace RHC {
 
             g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
             // The app runs elevated and Explorer doesn't, so Windows drops Explorer's broadcast
-            // unless this window lets it in. Looked up at run time: mingw's headers only declare it
-            // when built for Windows 7 and later
-            typedef BOOL (WINAPI *FilterFn)(HWND, UINT, DWORD, void*);
-            if (auto allow = (FilterFn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "ChangeWindowMessageFilterEx")) {
-                allow(g_hMainWindow, g_taskbarCreated, 1 /* MSGFLT_ALLOW */, NULL);
-            }
+            // unless this window lets it in. Called directly, not looked up by name at run time
+            // (antivirus scoring holds that against an exe); headers for anything older than
+            // Windows 7 don't declare it, and then the tray check timer puts the icon back instead
+#if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0601
+            ChangeWindowMessageFilterEx(g_hMainWindow, g_taskbarCreated, MSGFLT_ALLOW, NULL);
+#endif
 
             EnsureTrayIcon();
             ScheduleTrayCheck();
@@ -149,7 +148,6 @@ namespace RHC {
                     return 0;
                 }
                 case WM_QUERYENDSESSION: 
-                    RHC::CloakEngine::EngageDeadMansSwitch(); 
                     return TRUE;
                 case WM_TIMER: 
                     if (wParam == 1) { 
@@ -228,15 +226,7 @@ namespace RHC {
                     }
                     
                     if (id == ID_BTN_NIGHT_SLEEP) {
-                        typedef BOOLEAN (WINAPI *PSetSuspendState)(BOOLEAN, BOOLEAN, BOOLEAN);
-                        HMODULE hPowrProf = LoadLibraryA("PowrProf.dll");
-                        if (hPowrProf) {
-                            PSetSuspendState pSetSuspendState = (PSetSuspendState)GetProcAddress(hPowrProf, "SetSuspendState");
-                            if (pSetSuspendState) {
-                                pSetSuspendState(FALSE, FALSE, FALSE); 
-                            }
-                            FreeLibrary(hPowrProf);
-                        }
+                        SetSuspendState(FALSE, FALSE, FALSE); // powrprof, linked (build.sh -lpowrprof)
                     }
                     if (id == ID_BTN_NIGHT_SHUTDOWN) {
                         HANDLE hToken; TOKEN_PRIVILEGES tkp;

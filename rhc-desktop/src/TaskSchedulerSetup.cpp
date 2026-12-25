@@ -1,7 +1,7 @@
 // RHC Scheduled-Task setup
 //
 // The GUI's only autostart used to be a single HKCU\...\Run value
-// (SafeModeCloak::RegisterStartup). That fires at interactive logon only -
+// (SafeModeCloak::RegisterStartup, since removed). That fires at interactive logon only -
 // NOT on wake-from-sleep and NOT on unlock - and, living in HKCU, a user can
 // delete it with no admin rights (Task Manager > Startup, msconfig, regedit).
 //
