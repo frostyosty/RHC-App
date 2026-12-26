@@ -22,17 +22,18 @@ Feature-level detail (blocking, cooldown, Momentum, Netbeasts) lives in
 More docs, read only when the work calls for them:
 - `ROADMAP.md`: which step of which plan comes next, across the three plans
   below, and the code they share. Read it before starting planned work.
-- `NETBEASTS_WEB_PLAN/`: **the current priority.** The 3D Wilds in a
-  browser, inside the Games tab of the user's website (the htc repo), with
+- `HOMEVISITS_PLAN/`: **the current focus.** The plan for Homevisits, the game
+  in the female Gamers APK (walking your home with the camera, visitors, the
+  emotions engine). It has one file per step: read its `README.md`, then only
+  your step's file.
+- `NETBEASTS_WEB_PLAN/`: *parked while focusing on Homevisits.* The 3D Wilds in
+  a browser, inside the Games tab of the user's website (the htc repo), with
   multiplayer, published by every release: Kotlin 2.x, the publish pipeline,
   the battle rules into `world-core`, the web client, the save and Aether in
   Supabase, the server. Laid out like the other plan folders: its
   `README.md`, then only your step's file.
 - `NETBEASTS_PLAN.md`: what isn't built yet for Netbeasts and the Wilds
   besides the web (Wilds phases 4-6, art, loose notes).
-- `HOMEVISITS_PLAN/`: the plan for Homevisits, the game in the female Gamers
-  APK (walking your home with the camera, visitors, the emotions engine). It
-  has one file per step: read its `README.md`, then only your step's file.
 - `NETBEASTS_GO_PLAN/`: the plan for Netbeasts outdoors on foot (beasts at
   real places, the step bank, fights through the camera). Laid out the same
   way: its `README.md`, then only your step's file.
@@ -177,3 +178,9 @@ exploring. Rules that keep the design working:
   things (billboards, pictures on walls, floor decals). Anything that touches
   ARCore goes through `ArRenderer.queue` (the GL thread). It works outdoors on
   grass in daylight (the user's garden test, 2026-12-19).
+- **Put AR test checklists inside the AR screen.** Whenever a build has a set
+  of things for the user to check on their phone in AR, paste that checklist
+  into the AR screen's slide-out side drawer (`homevisits/ar/ArChecklist.kt` —
+  update `TITLE` and `ITEMS`, and call `ArChecklist.attach(activity, root)` on
+  any new AR test screen or preview build) so the user can pull it out from the
+  edge and tick items off while walking around without having to remember them.

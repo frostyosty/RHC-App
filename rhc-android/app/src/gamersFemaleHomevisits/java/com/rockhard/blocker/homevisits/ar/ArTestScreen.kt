@@ -143,6 +143,7 @@ class ArTestScreen(
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
             bottomMargin = 64
         })
+        ArChecklist.attach(activity, root)
         view = root
 
         Thread { testFigure = FigureAssets.load(activity.applicationContext, "test") }.start()

@@ -139,17 +139,17 @@ The first four shape everything, so ask them before step 01.
 
 | Step | Question | Default to propose |
 |---|---|---|
-| all | A mode inside the Netbeasts APK, or its own APK? | A mode in `gamersMaleNetbeasts`: same party, bag and coins, and no fifth APK to build and release |
-| all | Does it replace the 3-minute Wilds walk or sit beside it? | Beside it. The Wilds are for indoors, rain and the evening |
-| all | Does outdoor play share the day's Aether with the Wilds? | Yes. The step bank is the part with no cap, because it needs no screen |
-| all | The name | "Netbeasts Go" until the user picks one |
+| all | A mode inside the Netbeasts APK, or its own APK? | **Decided (agreed with user):** a mode inside `gamersMaleNetbeasts` |
+| all | Does it replace the 3-minute Wilds walk or sit beside it? | **Decided (agreed with user):** beside it |
+| all | Does outdoor play share the day's Aether with the Wilds? | **Decided (agreed with user):** shared |
+| all | The name | **Decided (agreed with user):** "Netbeasts Go" is fine |
 | [02](02-step-bank.md) | What steps buy, and the daily cap | 1 coin per 200 steps, up to 15,000 steps a day; from step 04, a trail per 1,000 steps |
 | [03](03-radar.md) | North at the top, or the way you're facing? | North at the top, like the Wilds' minimap |
 | [04](04-beasts-at-real-places.md) | How far reach is, and how many beasts are about | 40 m; about 8 within 150 m |
 | [04](04-beasts-at-real-places.md) | Is a net thrown before the fight part of this? | Yes, once it's built for the Wilds (`NETBEASTS_PLAN.md`, the loose note) |
 | [06](06-ar-encounters.md) | Phones that can't run ARCore | The Wilds view. The alternative is a camera view steadied by the gyroscope |
 | [06](06-ar-encounters.md) | Is the camera on by default for a fight? | Yes on phones that can, with a switch on the fight screen |
-| [07](07-streets-and-caches.md) | Use OpenStreetMap data at all? It's a new outside service | Yes, asked for by the 1 km square and kept for 30 days |
+| [07](07-streets-and-caches.md) | Use OpenStreetMap data at all? It's a new outside service | **Decided (agreed with user):** yes (default is fine). User wants streets, biome spawns (park, jungle, beach), and bus stops periodically giving nets/potions |
 | [07](07-streets-and-caches.md) | Are churches caches? | Yes, with parks, reserves, playgrounds and lookouts |
 | [08](08-together.md) | Seeing other players means sharing roughly where you are | Off unless switched on; never finer than a fight's reach |
 

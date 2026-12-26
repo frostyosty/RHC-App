@@ -176,8 +176,10 @@ down what works.
 
 ## At home (the user, on their phone)
 
-Install a build of the Homevisits APK, turn on the preview switch (01) and open the
-debug screen. Then:
+Install a build of the Homevisits APK, open Homevisits, and tap the welcome
+screen seven times to open the AR test screen. Pull out the **Checks** tab on
+the right edge (`ArChecklist.kt`) to see and tick off this list while walking
+around:
 
 1. **The camera prompt.** Did it appear with the Guardian on? Was ARCore already
    installed? If not, did the Play Store open?
@@ -257,8 +259,10 @@ All in package `com.rockhard.blocker.ar` (the shared kit), except the room kinds
      window is open.
   3. **Do nothing special**: explain, and use the 2D visits (the default).
 
-  Your call between 2 and 3 (1 is there for completeness). Nothing is built
-  yet: `ShieldRuleEngine.kt` has other uncommitted work in it today.
+  **Decided by the user (2026-12-27):** option **2 (the narrow Guardian
+  window)**, made a bit longer — **3 minutes (180 s)** instead of 90 s,
+  still blocking Force Stop and closing as soon as our app returns to the
+  front. Still to build in `ShieldRuleEngine.kt` and `HomevisitsActivity`.
 
 ## Findings
 

@@ -71,11 +71,12 @@ it for people playing together: the host's list wins.
 
 ## Ask
 
-- **Use OpenStreetMap at all?** Default: yes, as above. It's the first outside
-  service the game would lean on besides the weather.
-- **Are churches caches?** Default: yes. It suits the app, and they're
-  landmarks people know. Tapping one needs you near it, not in it.
-- **What a cache gives.** Default: 30-60 coins, and one time in five a net.Some should also have a netbeast in there, a special church one.
+- **Use OpenStreetMap at all?** **Agreed with user:** yes (default is fine).
+  User wants streets included, biome-specific spawns (certain netbeasts in
+  parks, jungle, beach), and bus stops as caches that periodically give nets
+  and potions.
+- **Are churches caches?** **Agreed with user:** yes (default is fine).
+- **What a cache gives.** Default: 30-60 coins, and one time in five a net. Some should also have a netbeast in there, a special church one (and bus stops periodically giving nets and potions).
 
 ## On a walk (the user, on their phone)
 

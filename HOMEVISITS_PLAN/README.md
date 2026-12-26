@@ -169,8 +169,8 @@ write the answer where the Ask is, with "(agreed with the user <date>)".
 |---|---|---|
 | [01](01-groundwork.md) | Keep Netbeasts in this APK until the first visit is playable? | **No** — switch immediately from step 01 (agreed with the user 2026-09-27) |
 | [01](01-groundwork.md) | The launcher name for the game | "Homevisits" |
-| [02](02-ar-foundation.md) | Phones that can't run ARCore | The 2D visits of step 09, and no camera-only mode |
-| [02](02-ar-foundation.md) | Camera permission permanently denied (Android then only changes it in Settings, which the Guardian locks) | Explain, and use 2D visits |
+| [02](02-ar-foundation.md) | Phones that can't run ARCore | **Decided (agreed with user):** the 2D visits of step 09, no compass alternative |
+| [02](02-ar-foundation.md) | Camera permission permanently denied (Android then only changes it in Settings, which the Guardian locks) | **Decided (2026-12-27):** allow a narrow Guardian window for our own App Info page — 3 minutes (180 s), blocking Force Stop — falling back to 2D visits if declined |
 | [04](04-first-visit.md) | What exactly did "walking the path in reverse order" mean? | **Decided (2026-09-27):** every walk is recorded. The friend uses any known path — she can detour to rooms the player walked earlier, not just retrace the most recent route. The map grows with every trip. |
 | [04](04-first-visit.md) | Does the first visit use up visiting hours? | No, it's free |
 | [06](06-emotions-engine.md) | Romance | None with the player, and none between characters unless the user wants it |
@@ -179,7 +179,7 @@ write the answer where the Ask is, with "(agreed with the user <date>)".
 | [08](08-visits-and-calendar.md) | Notifications when someone's at the door | None |
 | [08](08-visits-and-calendar.md) | Visitors per day | Up to 2 |
 | [10](10-visitors-in-ar.md) | Character voices | Short pitched blips, no voice acting |
-| [04](04-first-visit.md), [10](10-visitors-in-ar.md), [11](11-shop-and-deliveries.md) | The garden as part of the home (AR works well on the user's lawn, 2026-12-19). Rule 6 says never past the doorstep | Yes, as `OUTSIDE` rooms (the back garden, the deck): a visitor can admire the garden, a pot plant can go out there, the parcel can be on the front step. Only once the player has walked there themselves, never past the front gate or onto the street, and with outdoor tracking lines ("It's getting dark out here", no "switch a light on") |
+| [04](04-first-visit.md), [10](10-visitors-in-ar.md), [11](11-shop-and-deliveries.md) | The garden as part of the home (AR works well on the user's lawn, 2026-12-19). Rule 6 says never past the doorstep | **Decided (2026-12-27):** yes — allow `OUTSIDE` rooms (the back garden, the deck, the front step): a visitor can admire the garden, a pot plant can go out there, the parcel can be on the front step. Only once the player has walked there themselves, never past the front gate or onto the street, and with outdoor tracking lines ("It's getting dark out here", no "switch a light on") |
 | [11](11-shop-and-deliveries.md) | Prices, lay-by, and whether buying counts on the leaderboard | Everyday items cost less than a day's Momentum; bigger ones go on lay-by; buying doesn't count |
 | [12](12-guardian-wall.md) | Any penalty for dismissing the block screen | None |
 | [art](art.md) | The style for people and things | **Decided (2026-09-27):** very high-res sprites with deep rotation detail (8+ views). Warm pixel art from autogen, Rachel drawn first. |
@@ -203,8 +203,11 @@ write the answer where the Ask is, with "(agreed with the user <date>)".
   Use `adb root` to start activities that aren't exported. Boot takes about three
   minutes.
 - **AR needs the user's phone at home.** Each AR step ends with an at-home
-  checklist for the user. Step 02's debug screen shows what the game sees (no
-  images) and can export a report.
+  checklist for the user. **Always paste the active checklist into the AR
+  screen's slide-out side drawer** (`homevisits/ar/ArChecklist.kt`, attached
+  via `ArChecklist.attach`) so the user can see and tick off what to test while
+  walking around. Step 02's debug screen shows what the game sees (no images)
+  and can export a report.
 
 ## Words used in these files
 
